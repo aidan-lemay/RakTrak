@@ -18,14 +18,20 @@ import { findConflict } from '$lib/rack';
 import {
   DEVICE_CATEGORIES,
   DEVICE_STATUSES,
+  DRIVE_MEDIA,
+  DRIVE_STATUSES,
   LINK_KINDS,
   MOUNT_FACES,
+  POOL_HEALTH,
+  POOL_KINDS,
   SITE_KINDS,
   type Bay,
   type BaySection,
   type Connection,
   type Device,
+  type Drive,
   type NetInterface,
+  type Pool,
   type Rack,
   type Site
 } from '$lib/types';
@@ -191,6 +197,111 @@ function readConnectionInput(
 
 function removeShares(resourceType: string, resourceId: number): void {
   run('DELETE FROM shares WHERE resource_type = ? AND resource_id = ?', [resourceType, resourceId]);
+}
+
+function ownedBaySection(userId: number, id: number): BaySection {
+  const row = get<BaySection>(
+    `SELECT bs.* FROM bay_sections bs JOIN devices d ON d.id = bs.device_id
+     WHERE bs.id = ? AND d.user_id = ?`,
+    [id, userId]
+  );
+  if (!row) throw new CommandError('Bay section not found', 404);
+  return row;
+}
+
+function bayLocation(userId: number, bayId: number): { bay_id: number; section_id: number; device_id: number; site_id: number; label: string } {
+  const row = get<{ bay_id: number; section_id: number; device_id: number; site_id: number; label: string }>(
+    `SELECT b.id AS bay_id, b.label, bs.id AS section_id, bs.device_id, d.site_id
+     FROM bays b JOIN bay_sections bs ON bs.id = b.section_id JOIN devices d ON d.id = bs.device_id
+     WHERE b.id = ? AND d.user_id = ?`,
+    [bayId, userId]
+  );
+  if (!row) throw new CommandError('Bay not found', 404);
+  return row;
+}
+
+function ownedPool(userId: number, id: number): Pool {
+  const row = get<Pool>('SELECT * FROM pools WHERE id = ? AND user_id = ?', [id, userId]);
+  if (!row) throw new CommandError('Pool not found', 404);
+  return row;
+}
+
+function ownedDrive(userId: number, id: number): Drive {
+  const row = get<Drive>('SELECT * FROM drives WHERE id = ? AND user_id = ?', [id, userId]);
+  if (!row) throw new CommandError('Drive not found', 404);
+  return row;
+}
+
+function deviceSite(userId: number, deviceId: number): number {
+  const row = get<{ site_id: number }>('SELECT site_id FROM devices WHERE id = ? AND user_id = ?', [deviceId, userId]);
+  if (!row) throw new CommandError('Device not found', 404);
+  return row.site_id;
+}
+
+function readDriveInput(
+  userId: number,
+  payload: Record<string, unknown>,
+  existing: Drive | null
+): {
+  bay_id: number | null;
+  pool_id: number | null;
+  label: string;
+  make: string;
+  model: string;
+  serial: string;
+  capacity_gb: number;
+  media: string;
+  interface: string;
+  form_factor: string;
+  status: string;
+  filesystem: string;
+  role: string;
+  notes: string;
+} {
+  const bayId = asOptionalInt(payload.bay_id, 'bay');
+  const poolId = asOptionalInt(payload.pool_id, 'pool');
+  let baySite: number | null = null;
+  if (bayId != null) baySite = bayLocation(userId, bayId).site_id;
+  let poolSite: number | null = null;
+  if (poolId != null) {
+    const pool = ownedPool(userId, poolId);
+    poolSite = deviceSite(userId, pool.owner_device_id);
+  }
+  if (poolId != null) {
+    const preservingMissing =
+      existing != null && existing.pool_id === poolId && existing.bay_id == null && bayId == null;
+    if (bayId == null && !preservingMissing) {
+      throw new CommandError('Pool members must be installed in a bay. Pull a drive to mark it missing while keeping pool membership.');
+    }
+    if (bayId != null && baySite != null && poolSite != null && baySite !== poolSite) {
+      throw new CommandError("Pool members must be on the same site as the pool's owner device");
+    }
+  }
+  const serial = asStr(payload.serial ?? '', 'serial', 120);
+  if (serial) {
+    const dupe = get<{ id: number }>('SELECT id FROM drives WHERE user_id = ? AND serial = ? AND id <> ?', [
+      userId,
+      serial,
+      existing?.id ?? 0
+    ]);
+    if (dupe) throw new CommandError(`A drive with serial "${serial}" already exists`);
+  }
+  return {
+    bay_id: bayId,
+    pool_id: poolId,
+    label: asStr(payload.label ?? '', 'label', 120),
+    make: asStr(payload.make ?? '', 'make', 120),
+    model: asStr(payload.model ?? '', 'model', 120),
+    serial,
+    capacity_gb: asInt(payload.capacity_gb ?? 0, 'capacity', 0, 1_000_000),
+    media: asEnum(payload.media ?? 'hdd', 'media', DRIVE_MEDIA),
+    interface: asStr(payload.interface ?? '', 'interface', 60),
+    form_factor: asStr(payload.form_factor ?? '', 'form factor', 40),
+    status: asEnum(payload.status ?? 'healthy', 'status', DRIVE_STATUSES),
+    filesystem: asStr(payload.filesystem ?? '', 'filesystem', 60),
+    role: asStr(payload.role ?? '', 'role', 200),
+    notes: asStr(payload.notes ?? '', 'notes', 5000)
+  };
 }
 
 function assertPlacement(
@@ -646,6 +757,170 @@ export function dispatch(
       const id = asInt(payload.id, 'connection id');
       ownedConnection(user.id, id);
       run('DELETE FROM connections WHERE id = ? AND user_id = ?', [id, user.id]);
+      return { data: { id } };
+    }
+
+    // --- Storage ---
+    case 'baySection.create': {
+      const user = requireUser(ctx);
+      const deviceId = asInt(payload.device_id, 'device');
+      ownedDevice(user.id, deviceId);
+      const name = asRequiredStr(payload.name, 'section name', 80);
+      const face = asEnum(payload.face ?? 'front', 'face', ['front', 'rear'] as const);
+      const columns = asInt(payload.columns ?? 4, 'columns', 1, 48);
+      const count = asInt(payload.count ?? 4, 'bay count', 1, 48);
+      const prefix = asStr(payload.prefix ?? 'Bay ', 'label prefix', 40);
+      const start = asInt(payload.start ?? 1, 'start number', 0, 999);
+      const formFactor = asStr(payload.form_factor ?? '3.5"', 'form factor', 40);
+      const maxOrder =
+        get<{ m: number | null }>('SELECT MAX(sort_order) AS m FROM bay_sections WHERE device_id = ?', [deviceId])?.m ?? 0;
+      const id = tx(() => {
+        const sectionId = run(
+          'INSERT INTO bay_sections(device_id, name, face, columns, sort_order, form_factor) VALUES(?, ?, ?, ?, ?, ?)',
+          [deviceId, name, face, columns, maxOrder + 1, formFactor]
+        ).id;
+        for (let i = 0; i < count; i++) {
+          run('INSERT INTO bays(section_id, label, position, form_factor) VALUES(?, ?, ?, ?)', [
+            sectionId,
+            `${prefix}${start + i}`,
+            i,
+            formFactor
+          ]);
+        }
+        return sectionId;
+      });
+      return { data: { id } };
+    }
+    case 'baySection.update': {
+      const user = requireUser(ctx);
+      const id = asInt(payload.id, 'section id');
+      const section = ownedBaySection(user.id, id);
+      const name = asRequiredStr(payload.name, 'section name', 80);
+      const face = asEnum(payload.face ?? section.face, 'face', ['front', 'rear'] as const);
+      const columns = asInt(payload.columns ?? section.columns, 'columns', 1, 48);
+      run('UPDATE bay_sections SET name = ?, face = ?, columns = ? WHERE id = ?', [name, face, columns, id]);
+      return { data: { id } };
+    }
+    case 'baySection.delete': {
+      const user = requireUser(ctx);
+      const id = asInt(payload.id, 'section id');
+      ownedBaySection(user.id, id);
+      run('DELETE FROM bay_sections WHERE id = ?', [id]);
+      return { data: { id } };
+    }
+    case 'pool.create': {
+      const user = requireUser(ctx);
+      const ownerDeviceId = asInt(payload.owner_device_id, 'owner device');
+      ownedDevice(user.id, ownerDeviceId);
+      const name = asRequiredStr(payload.name, 'name', 120);
+      const kind = asEnum(payload.kind ?? 'zfs', 'pool kind', POOL_KINDS);
+      const usable = asInt(payload.usable_capacity_gb ?? 0, 'usable capacity', 0, 10_000_000);
+      const health = asEnum(payload.health ?? 'healthy', 'health', POOL_HEALTH);
+      const notes = asStr(payload.notes ?? '', 'notes', 5000);
+      const id = run(
+        `INSERT INTO pools(user_id, owner_device_id, name, kind, usable_capacity_gb, health, notes)
+         VALUES(?, ?, ?, ?, ?, ?, ?)`,
+        [user.id, ownerDeviceId, name, kind, usable, health, notes]
+      ).id;
+      return { data: { id } };
+    }
+    case 'pool.update': {
+      const user = requireUser(ctx);
+      const id = asInt(payload.id, 'pool id');
+      const pool = ownedPool(user.id, id);
+      const name = asRequiredStr(payload.name, 'name', 120);
+      const kind = asEnum(payload.kind ?? pool.kind, 'pool kind', POOL_KINDS);
+      const usable = asInt(payload.usable_capacity_gb ?? 0, 'usable capacity', 0, 10_000_000);
+      const health = asEnum(payload.health ?? pool.health, 'health', POOL_HEALTH);
+      const notes = asStr(payload.notes ?? '', 'notes', 5000);
+      run(
+        'UPDATE pools SET name = ?, kind = ?, usable_capacity_gb = ?, health = ?, notes = ? WHERE id = ? AND user_id = ?',
+        [name, kind, usable, health, notes, id, user.id]
+      );
+      return { data: { id } };
+    }
+    case 'pool.delete': {
+      const user = requireUser(ctx);
+      const id = asInt(payload.id, 'pool id');
+      ownedPool(user.id, id);
+      tx(() => {
+        run('UPDATE drives SET pool_id = NULL WHERE pool_id = ? AND user_id = ?', [id, user.id]);
+        run('DELETE FROM pools WHERE id = ? AND user_id = ?', [id, user.id]);
+      });
+      return { data: { id } };
+    }
+    case 'drive.create': {
+      const user = requireUser(ctx);
+      const input = readDriveInput(user.id, payload, null);
+      const id = run(
+        `INSERT INTO drives(user_id, bay_id, pool_id, label, make, model, serial, capacity_gb, media, interface,
+         form_factor, status, filesystem, role, notes)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          user.id,
+          input.bay_id,
+          input.pool_id,
+          input.label,
+          input.make,
+          input.model,
+          input.serial,
+          input.capacity_gb,
+          input.media,
+          input.interface,
+          input.form_factor,
+          input.status,
+          input.filesystem,
+          input.role,
+          input.notes
+        ]
+      ).id;
+      return { data: { id } };
+    }
+    case 'drive.update': {
+      const user = requireUser(ctx);
+      const id = asInt(payload.id, 'drive id');
+      const existing = ownedDrive(user.id, id);
+      const input = readDriveInput(user.id, payload, existing);
+      run(
+        `UPDATE drives SET bay_id = ?, pool_id = ?, label = ?, make = ?, model = ?, serial = ?, capacity_gb = ?,
+         media = ?, interface = ?, form_factor = ?, status = ?, filesystem = ?, role = ?, notes = ?
+         WHERE id = ? AND user_id = ?`,
+        [
+          input.bay_id,
+          input.pool_id,
+          input.label,
+          input.make,
+          input.model,
+          input.serial,
+          input.capacity_gb,
+          input.media,
+          input.interface,
+          input.form_factor,
+          input.status,
+          input.filesystem,
+          input.role,
+          input.notes,
+          id,
+          user.id
+        ]
+      );
+      return { data: { id } };
+    }
+    case 'drive.pull': {
+      const user = requireUser(ctx);
+      const id = asInt(payload.id, 'drive id');
+      ownedDrive(user.id, id);
+      run('UPDATE drives SET bay_id = NULL WHERE id = ? AND user_id = ?', [id, user.id]);
+      return { data: { id } };
+    }
+    case 'drive.delete': {
+      const user = requireUser(ctx);
+      const id = asInt(payload.id, 'drive id');
+      const drive = ownedDrive(user.id, id);
+      if (drive.pool_id != null) {
+        throw new CommandError('Remove this drive from its pool before deleting it');
+      }
+      run('DELETE FROM drives WHERE id = ? AND user_id = ?', [id, user.id]);
       return { data: { id } };
     }
     default:

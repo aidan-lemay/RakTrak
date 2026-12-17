@@ -2,7 +2,10 @@
   import { command } from '$lib/api';
   import Modal from '$lib/components/Modal.svelte';
   import ConnectionForm from '$lib/components/ConnectionForm.svelte';
+  import DriveEditor from '$lib/components/DriveEditor.svelte';
+  import { driveState, formatGb, poolHealthBadge } from '$lib/format';
   import {
+    BAY_TEMPLATES,
     DEVICE_CATEGORIES,
     DEVICE_STATUSES,
     MOUNT_FACES,
@@ -14,7 +17,8 @@
 
   let tabs = $derived([
     { key: 'overview', label: 'Overview' },
-    { key: 'interfaces', label: 'Interfaces' }
+    { key: 'interfaces', label: 'Interfaces' },
+    { key: 'storage', label: 'Bays & disks' }
   ]);
   let tab = $state('overview');
   let draft = $state({});
@@ -30,6 +34,9 @@
   let ifaceForm = $state({});
   let connectPreset = $state(null);
   let editConnection = $state(null);
+  let showBayForm = $state(false);
+  let bayForm = $state({ name: '3.5" bays', face: 'front', columns: 4, count: 4, prefix: 'Bay ', start: 1, form_factor: '3.5"' });
+  let driveModal = $state(null);
 
   $effect(() => {
     draft = {
@@ -67,6 +74,33 @@
   let virtualIfaces = $derived(deviceIfaces.filter((i) => i.medium === 'virtual').sort((a, b) => a.sort_order - b.sort_order || a.id - b.id));
   let ifaceById = $derived(new Map(ws.interfaces.map((i) => [i.id, i])));
   let deviceById = $derived(new Map(ws.devices.map((d) => [d.id, d])));
+
+  let deviceSections = $derived.by(() => {
+    const driveByBay = new Map();
+    for (const d of ws.drives) if (d.bay_id != null) driveByBay.set(d.bay_id, d);
+    const baysBySection = new Map();
+    for (const b of ws.bays) {
+      if (!baysBySection.has(b.section_id)) baysBySection.set(b.section_id, []);
+      baysBySection.get(b.section_id).push(b);
+    }
+    for (const list of baysBySection.values()) list.sort((a, b) => a.position - b.position || a.id - b.id);
+    return ws.bay_sections
+      .filter((s) => s.device_id === device.id)
+      .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id)
+      .map((s) => ({
+        ...s,
+        bayList: (baysBySection.get(s.id) || []).map((b) => ({ ...b, drive: driveByBay.get(b.id) || null }))
+      }));
+  });
+  let deviceDrives = $derived(
+    deviceSections.flatMap((s) =>
+      s.bayList
+        .filter((b) => b.drive)
+        .map((b) => ({ bay: b, bayLabel: b.label, sectionName: s.name, drive: b.drive }))
+    )
+  );
+  let poolsOwned = $derived(ws.pools.filter((p) => p.owner_device_id === device.id));
+  let poolById = $derived(new Map(ws.pools.map((p) => [p.id, p])));
 
   async function run(fn, okMessage) {
     busy = true;
@@ -224,6 +258,53 @@
     if (!confirm('Remove this connection?')) return;
     await run(() => command('connection.delete', { id: conn.id }), 'Connection removed');
   }
+
+  function isMobileViewport() {
+    return typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches;
+  }
+
+  function openDriveModal(bay, drive = null) {
+    if (isMobileViewport()) return;
+    driveModal = { bayId: bay?.id ?? null, drive };
+  }
+
+  async function addBayPreset(preset) {
+    await run(
+      () =>
+        command('baySection.create', {
+          device_id: device.id,
+          name: preset.name,
+          face: preset.face,
+          columns: preset.columns,
+          count: preset.count,
+          prefix: preset.prefix,
+          start: 1,
+          form_factor: preset.form_factor
+        }),
+      `${preset.label} added`
+    );
+  }
+
+  async function addBaySection(e) {
+    e.preventDefault();
+    await run(
+      () =>
+        command('baySection.create', {
+          device_id: device.id,
+          ...bayForm,
+          columns: Number(bayForm.columns),
+          count: Number(bayForm.count),
+          start: Number(bayForm.start)
+        }),
+      'Bay section added'
+    );
+    showBayForm = false;
+  }
+
+  async function deleteBaySection(section) {
+    if (!confirm(`Delete "${section.name}"? Drives in these bays leave the bays (pool members become missing).`)) return;
+    await run(() => command('baySection.delete', { id: section.id }), 'Bay section deleted');
+  }
 </script>
 
 <div class="inspector card">
@@ -335,6 +416,142 @@
         <dd>{site?.name || '—'}</dd>
         <dt>Device ID</dt>
         <dd class="mono">#{device.id}</dd>
+      </div>
+    </div>
+  {/if}
+
+  {#if tab === 'storage'}
+    <div class="stack">
+      <div class="row between">
+        <span class="section-title">Drive bays</span>
+        <button class="btn ghost sm edit-only" onclick={() => (showBayForm = !showBayForm)} disabled={busy}>Add section</button>
+      </div>
+
+      {#if showBayForm}
+        <div class="subform stack-sm edit-only">
+          <span class="small muted">Starter layouts</span>
+          <div class="row tight">
+            {#each BAY_TEMPLATES as p (p.key)}
+              <button class="btn sm" type="button" onclick={() => addBayPreset(p)} disabled={busy}>{p.label}</button>
+            {/each}
+          </div>
+          <form class="stack-sm" onsubmit={addBaySection}>
+            <div class="grid-2">
+              <label class="field">
+                <span>Section name</span>
+                <input class="input sm" bind:value={bayForm.name} required maxlength="80" />
+              </label>
+              <label class="field">
+                <span>Face</span>
+                <select class="input sm" bind:value={bayForm.face}>
+                  <option value="front">front</option>
+                  <option value="rear">rear</option>
+                </select>
+              </label>
+            </div>
+            <div class="grid-3">
+              <label class="field">
+                <span>Columns</span>
+                <input class="input sm" type="number" min="1" max="48" bind:value={bayForm.columns} />
+              </label>
+              <label class="field">
+                <span>Bays</span>
+                <input class="input sm" type="number" min="1" max="48" bind:value={bayForm.count} />
+              </label>
+              <label class="field">
+                <span>Label prefix</span>
+                <input class="input sm" bind:value={bayForm.prefix} maxlength="40" />
+              </label>
+            </div>
+            <div class="grid-2">
+              <label class="field">
+                <span>Form factor</span>
+                <input class="input sm" bind:value={bayForm.form_factor} placeholder="3.5&quot;" maxlength="40" />
+              </label>
+              <label class="field">
+                <span>First label number</span>
+                <input class="input sm" type="number" min="0" max="999" bind:value={bayForm.start} />
+              </label>
+            </div>
+            <div class="row">
+              <button class="btn primary sm" type="submit" disabled={busy}>Add bay section</button>
+              <button class="btn ghost sm" type="button" onclick={() => (showBayForm = false)}>Cancel</button>
+            </div>
+          </form>
+        </div>
+      {/if}
+
+      {#if deviceSections.length === 0}
+        <div class="empty small">No drive bays yet. Add a section, then click a bay to install a drive.</div>
+      {:else}
+        {#each deviceSections as s (s.id)}
+          <div class="stack-sm">
+            <div class="row between">
+              <div class="row tight">
+                <span class="iface-label">{s.name}</span>
+                <span class="small muted">{s.face} · {s.form_factor}</span>
+              </div>
+              <button class="btn ghost sm danger edit-only" type="button" onclick={() => deleteBaySection(s)} disabled={busy}>Remove section</button>
+            </div>
+            <div class="bay-map" style="grid-template-columns: repeat({s.columns}, minmax(0, 1fr))">
+              {#each s.bayList as b (b.id)}
+                {@const st = b.drive ? driveState(b.drive) : null}
+                <button
+                  type="button"
+                  class="bay-slot"
+                  class:filled={b.drive}
+                  class:bad={b.drive && (b.drive.status === 'failed' || b.drive.status === 'degraded')}
+                  onclick={() => openDriveModal(b, b.drive)}
+                  title={b.drive ? `${b.label}: ${b.drive.label || b.drive.model || 'drive'}` : `${b.label}: empty`}
+                >
+                  <span class="bay-slot-label">{b.label}</span>
+                  {#if b.drive}
+                    <span class="bay-slot-main">{b.drive.label || b.drive.model || 'Drive'}</span>
+                    <span class="bay-slot-meta">{formatGb(b.drive.capacity_gb)} · {b.drive.media}</span>
+                    {#if b.drive.pool_id}<span class="bay-slot-pool">{poolById.get(b.drive.pool_id)?.name || 'pool'}</span>{/if}
+                    {#if st && st.key !== 'installed'}<span class="bay-slot-meta">{st.label}</span>{/if}
+                  {:else}
+                    <span class="bay-slot-empty">Empty</span>
+                  {/if}
+                </button>
+              {/each}
+            </div>
+          </div>
+        {/each}
+      {/if}
+
+      <hr class="hr" />
+
+      <div class="stack-sm">
+        <span class="section-title">Drives in this device</span>
+        {#if deviceDrives.length === 0}
+          <div class="small muted">No drives installed in these bays.</div>
+        {:else}
+          {#each deviceDrives as { bay, bayLabel, drive } (drive.id)}
+            <div class="iface-row">
+              <div class="iface-main">
+                <span class="iface-label">{drive.label || drive.model || 'Drive'}</span>
+                <span class="small muted">
+                  {bayLabel} · {formatGb(drive.capacity_gb)} {drive.media}{drive.role ? ` · ${drive.role}` : ''}{drive.filesystem ? ` · ${drive.filesystem}` : ''}
+                </span>
+              </div>
+              {#if drive.pool_id}<span class="badge accent">{poolById.get(drive.pool_id)?.name || 'pool'}</span>{/if}
+              {#if drive.status !== 'healthy'}<span class="badge warn">{drive.status}</span>{/if}
+              <button class="btn ghost sm edit-only" onclick={() => openDriveModal(bay, drive)} disabled={busy}>Edit</button>
+            </div>
+          {/each}
+        {/if}
+        {#if poolsOwned.length > 0}
+          <span class="section-title" style="margin-top:8px;">Pools owned by this device</span>
+          {#each poolsOwned as p (p.id)}
+            <div class="row">
+              <span class="badge">{p.kind}</span>
+              <span class="badge" class:ok={poolHealthBadge(p.health) === 'ok'} class:warn={poolHealthBadge(p.health) === 'warn'} class:err={poolHealthBadge(p.health) === 'err'}>{p.health}</span>
+              <span>{p.name}</span>
+              <span class="small muted">{formatGb(p.usable_capacity_gb)} usable</span>
+            </div>
+          {/each}
+        {/if}
       </div>
     </div>
   {/if}
@@ -581,6 +798,23 @@
   {/key}
 {/if}
 
+{#if driveModal}
+  <Modal
+    title={driveModal.drive ? `Edit ${driveModal.drive.label || 'drive'}` : 'Add drive to bay'}
+    onclose={() => (driveModal = null)}
+  >
+    {#key driveModal.drive?.id ?? driveModal.bayId ?? 'new'}
+      <DriveEditor
+        {ws}
+        drive={driveModal.drive}
+        bayId={driveModal.bayId}
+        onnotify={onnotify}
+        onclose={() => (driveModal = null)}
+      />
+    {/key}
+  </Modal>
+{/if}
+
 <style>
   .inspector {
     padding: 14px;
@@ -664,5 +898,79 @@
     max-width: 200px;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  .bay-map {
+    display: grid;
+    gap: 4px;
+  }
+
+  .bay-slot {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1px;
+    min-width: 0;
+    padding: 6px;
+    border-radius: 6px;
+    border: 1px dashed var(--border-strong);
+    background: var(--surface-2);
+    text-align: left;
+    color: var(--fg);
+    min-height: 58px;
+  }
+
+  .bay-slot:hover {
+    border-color: var(--accent);
+  }
+
+  .bay-slot.filled {
+    border-style: solid;
+    border-color: var(--border-strong);
+    background: var(--surface);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+  }
+
+  .bay-slot.filled:hover {
+    border-color: var(--accent);
+  }
+
+  .bay-slot.bad {
+    border-color: var(--warning);
+    background: var(--warning-soft);
+  }
+
+  .bay-slot-label {
+    font-size: 10px;
+    color: var(--muted);
+    font-weight: 600;
+  }
+
+  .bay-slot-main {
+    font-size: 11px;
+    font-weight: 620;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .bay-slot-meta,
+  .bay-slot-empty {
+    font-size: 10px;
+    color: var(--muted);
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .bay-slot-pool {
+    font-size: 10px;
+    color: var(--accent);
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 </style>
