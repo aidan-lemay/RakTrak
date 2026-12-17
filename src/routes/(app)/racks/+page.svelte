@@ -1,0 +1,699 @@
+<script>
+  import { command } from '$lib/api';
+  import Modal from '$lib/components/Modal.svelte';
+  import RackViewer from '$lib/components/RackViewer.svelte';
+  import DeviceInspector from '$lib/components/DeviceInspector.svelte';
+  import { siteKindLabel } from '$lib/format';
+  import { DEVICE_CATEGORIES, DEVICE_STATUSES, MOUNT_FACES, SITE_KINDS } from '$lib/types';
+
+  let { data } = $props();
+  const ws = $derived(data.workspace);
+
+  let siteId = $state(data.workspace.sites[0]?.id ?? null);
+  let rackId = $state(null);
+  let deviceId = $state(null);
+  let face = $state('front');
+  let dragging = $state(null);
+  let toast = $state(null);
+  let modal = $state(null);
+  let busy = $state(false);
+  let mobile = $state(false);
+
+  let siteForm = $state({ id: null, name: '', kind: 'home', notes: '' });
+  let rackForm = $state({ id: null, name: '', u_height: 12, notes: '' });
+  let deviceForm = $state({
+    name: '',
+    role: '',
+    category: 'server',
+    make: '',
+    model: '',
+    u_height: 1,
+    mount_face: 'both',
+    status: 'installed',
+    notes: ''
+  });
+
+  let toastTimer;
+  function notify(text, kind = 'success') {
+    toast = { text, kind };
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => (toast = null), 4500);
+  }
+
+  $effect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(max-width: 767px)');
+    const update = () => (mobile = mq.matches);
+    update();
+    mq.addEventListener('change', update);
+    return () => mq.removeEventListener('change', update);
+  });
+
+  let sites = $derived(ws.sites);
+  let site = $derived(sites.find((s) => s.id === siteId) ?? sites[0] ?? null);
+  let racks = $derived(site ? ws.racks.filter((r) => r.site_id === site.id) : []);
+  let rack = $derived(racks.find((r) => r.id === rackId) ?? racks[0] ?? null);
+  let unplaced = $derived(site ? ws.devices.filter((d) => d.site_id === site.id && d.rack_id == null) : []);
+  let device = $derived(ws.devices.find((d) => d.id === deviceId) ?? null);
+
+  function selectSite(id) {
+    siteId = id;
+    rackId = null;
+    deviceId = null;
+    dragging = null;
+  }
+
+  function selectRack(id) {
+    rackId = id;
+    deviceId = null;
+    dragging = null;
+  }
+
+  function openSiteModal(s = null) {
+    siteForm = s
+      ? { id: s.id, name: s.name, kind: s.kind, notes: s.notes }
+      : { id: null, name: '', kind: 'home', notes: '' };
+    modal = 'site';
+  }
+
+  function openRackModal(r = null) {
+    if (!site) return;
+    rackForm = r
+      ? { id: r.id, name: r.name, u_height: r.u_height, notes: r.notes }
+      : { id: null, name: '', u_height: 12, notes: '' };
+    modal = 'rack';
+  }
+
+  function openDeviceModal() {
+    if (!site) return;
+    deviceForm = {
+      name: '',
+      role: '',
+      category: 'server',
+      make: '',
+      model: '',
+      u_height: 1,
+      mount_face: 'both',
+      status: 'installed',
+      notes: ''
+    };
+    modal = 'device';
+  }
+
+  function closeModal() {
+    modal = null;
+  }
+
+  async function submitSite(e) {
+    e.preventDefault();
+    busy = true;
+    try {
+      if (siteForm.id) {
+        await command('site.update', { ...siteForm });
+        notify('Site updated');
+      } else {
+        const res = await command('site.create', { ...siteForm });
+        siteId = res.id;
+        rackId = null;
+        deviceId = null;
+        notify('Site created');
+      }
+      modal = null;
+    } catch (err) {
+      notify(err.message || 'Could not save site', 'error');
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function submitRack(e) {
+    e.preventDefault();
+    busy = true;
+    try {
+      if (rackForm.id) {
+        await command('rack.update', { ...rackForm, u_height: Number(rackForm.u_height) });
+        notify('Rack updated');
+      } else {
+        const res = await command('rack.create', {
+          site_id: site.id,
+          ...rackForm,
+          u_height: Number(rackForm.u_height)
+        });
+        rackId = res.id;
+        deviceId = null;
+        notify('Rack created');
+      }
+      modal = null;
+    } catch (err) {
+      notify(err.message || 'Could not save rack', 'error');
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function submitDevice(e) {
+    e.preventDefault();
+    busy = true;
+    try {
+      const res = await command('device.create', {
+        site_id: site.id,
+        ...deviceForm,
+        u_height: Number(deviceForm.u_height)
+      });
+      deviceId = res.id;
+      notify('Device added');
+      modal = null;
+    } catch (err) {
+      notify(err.message || 'Could not add device', 'error');
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function deleteSite() {
+    if (!site) return;
+    if (!confirm(`Delete site "${site.name}" and everything in it? Drives are kept as unassigned inventory.`)) return;
+    busy = true;
+    try {
+      await command('site.delete', { id: site.id });
+      siteId = null;
+      rackId = null;
+      deviceId = null;
+      notify('Site deleted');
+    } catch (err) {
+      notify(err.message || 'Delete failed', 'error');
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function deleteRack() {
+    if (!rack) return;
+    if (!confirm(`Delete rack "${rack.name}"? Devices on it become unplaced.`)) return;
+    busy = true;
+    try {
+      await command('rack.delete', { id: rack.id });
+      rackId = null;
+      deviceId = null;
+      notify('Rack deleted');
+    } catch (err) {
+      notify(err.message || 'Delete failed', 'error');
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function placeDevice(devId, uStart) {
+    if (!rack) return;
+    dragging = null;
+    try {
+      await command('device.place', { id: devId, rack_id: rack.id, u_start: uStart });
+      const d = ws.devices.find((x) => x.id === devId);
+      notify(`${d?.name || 'Device'} placed at U${uStart}`);
+    } catch (err) {
+      notify(err.message || 'Could not place device', 'error');
+    }
+  }
+
+  function startTrayDrag(e, d) {
+    if (mobile) {
+      e.preventDefault();
+      return;
+    }
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('application/x-raktrak-device', JSON.stringify({ deviceId: d.id, grabU: 0 }));
+    e.dataTransfer.setData('text/plain', d.name);
+    dragging = { device: d, grabU: 0 };
+    deviceId = d.id;
+  }
+</script>
+
+<div class="page-head">
+  <div>
+    <h1>Racks</h1>
+    <p class="sub">Plan where gear lives, front and rear.</p>
+  </div>
+  <div class="row edit-only">
+    <button class="btn" onclick={() => openSiteModal()} disabled={busy}>Add site</button>
+    {#if site}
+      <button class="btn primary" onclick={() => openRackModal()} disabled={busy}>Add rack</button>
+    {/if}
+  </div>
+</div>
+
+{#if !site}
+  <div class="card empty-card">
+    <h2>Start with a site</h2>
+    <p class="muted">
+      A site is a physical place: home, a remote rack, a cloud region, or a colo. Racks and unplaced devices live inside a site.
+    </p>
+    <div class="row edit-only" style="justify-content:center; margin-top:14px;">
+      <button class="btn primary" onclick={() => openSiteModal()} disabled={busy}>Create your first site</button>
+    </div>
+  </div>
+{:else}
+  <div class="site-bar">
+    <div class="site-chips scroll-x" role="tablist" aria-label="Sites">
+      {#each sites as s (s.id)}
+        <button class="site-chip" class:active={site.id === s.id} role="tab" aria-selected={site.id === s.id} onclick={() => selectSite(s.id)}>
+          <span>{s.name}</span>
+          <span class="chip-kind">{siteKindLabel(s.kind)}</span>
+        </button>
+      {/each}
+    </div>
+    <div class="row tight edit-only">
+      <button class="btn ghost sm" onclick={() => openSiteModal(site)}>Edit site</button>
+      <button class="btn ghost sm danger" onclick={deleteSite}>Delete</button>
+    </div>
+  </div>
+  {#if site.notes}<p class="small muted site-notes">{site.notes}</p>{/if}
+
+  <div class="racks-layout">
+    <div class="left-col stack">
+      <div class="card flush">
+        <div class="card-head">
+          <span class="section-title">Racks</span>
+          <button class="btn ghost sm edit-only" onclick={() => openRackModal()} disabled={busy}>Add</button>
+        </div>
+        <div class="list">
+          {#each racks as r (r.id)}
+            <button class="list-item" class:active={rack?.id === r.id} onclick={() => selectRack(r.id)}>
+              <span class="item-name">{r.name}</span>
+              <span class="badge">{r.u_height}U</span>
+            </button>
+          {:else}
+            <div class="empty">No racks yet.</div>
+          {/each}
+        </div>
+      </div>
+
+      <div class="card flush">
+        <div class="card-head">
+          <span class="section-title">Unplaced</span>
+          <button class="btn ghost sm edit-only" onclick={openDeviceModal} disabled={busy}>Add</button>
+        </div>
+        <div class="tray">
+          {#each unplaced as d (d.id)}
+            <div
+              class="tray-item"
+              class:active={deviceId === d.id}
+              class:editable={!mobile}
+              role="button"
+              tabindex="0"
+              draggable={!mobile}
+              onclick={() => (deviceId = d.id)}
+              onkeydown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  deviceId = d.id;
+                }
+              }}
+              ondragstart={(e) => startTrayDrag(e, d)}
+              ondragend={() => (dragging = null)}
+            >
+              <span class="item-name">{d.name}</span>
+              <span class="small muted">{d.u_height}U{d.role ? ` · ${d.role}` : ''}</span>
+            </div>
+          {:else}
+            <div class="empty">{ws.devices.some((d) => d.site_id === site.id) ? 'All devices are racked.' : 'No devices yet.'}</div>
+          {/each}
+        </div>
+        {#if unplaced.length > 0 && !mobile}
+          <div class="tray-hint small muted">Drag onto the rack, or click to inspect.</div>
+        {/if}
+      </div>
+    </div>
+
+    <div class="center-col">
+      {#if rack}
+        <div class="card rack-card">
+          <div class="card-head rack-head">
+            <div class="row">
+              <h2>{rack.name}</h2>
+              <span class="badge">{rack.u_height}U</span>
+            </div>
+            <div class="row">
+              <div class="segmented" role="group" aria-label="Rack face">
+                <button class:active={face === 'front'} onclick={() => (face = 'front')}>Front</button>
+                <button class:active={face === 'rear'} onclick={() => (face = 'rear')}>Rear</button>
+              </div>
+              <button class="btn ghost sm edit-only" onclick={() => openRackModal(rack)} disabled={busy}>Edit</button>
+              <button class="btn ghost sm danger edit-only" onclick={deleteRack} disabled={busy}>Delete</button>
+            </div>
+          </div>
+          {#if rack.notes}<p class="small muted rack-notes">{rack.notes}</p>{/if}
+          <div class="rack-wrap">
+            <RackViewer
+              {rack}
+              devices={ws.devices}
+              interfaces={ws.interfaces}
+              baySections={ws.bay_sections}
+              bays={ws.bays}
+              drives={ws.drives}
+              connections={ws.connections}
+              {face}
+              selectedId={deviceId}
+              editable={!mobile}
+              {dragging}
+              onselect={(id) => (deviceId = id)}
+              onplace={placeDevice}
+              ondragstate={(s) => (dragging = s)}
+            />
+          </div>
+          {#if !mobile}
+            <p class="small muted rack-hint">
+              Drag devices from the tray or within the rack. Drop snaps to a whole U; front/rear conflicts are checked.
+            </p>
+          {/if}
+        </div>
+      {:else}
+        <div class="card empty-card">
+          <h2>No racks at {site.name}</h2>
+          <p class="muted">Add a rack to start placing equipment.</p>
+          <div class="row edit-only" style="justify-content:center; margin-top:14px;">
+            <button class="btn primary" onclick={() => openRackModal()} disabled={busy}>Add rack</button>
+          </div>
+        </div>
+      {/if}
+    </div>
+
+    <div class="right-col">
+      {#if device}
+        {#key device.id}
+          <DeviceInspector
+            {device}
+            {ws}
+            onnotify={notify}
+            ondelete={() => (deviceId = null)}
+            onselect={(id) => (deviceId = id)}
+          />
+        {/key}
+      {:else}
+        <div class="card hint-card">
+          <p class="small muted">Select a device in the rack or tray to inspect it.</p>
+        </div>
+      {/if}
+    </div>
+  </div>
+{/if}
+
+{#if modal === 'site'}
+  <Modal title={siteForm.id ? 'Edit site' : 'New site'} onclose={closeModal}>
+    <form class="stack" onsubmit={submitSite}>
+      <label class="field">
+        <span>Name</span>
+        <input class="input" bind:value={siteForm.name} required maxlength="120" />
+      </label>
+      <label class="field">
+        <span>Kind</span>
+        <select class="input" bind:value={siteForm.kind}>
+          {#each SITE_KINDS as k (k)}<option value={k}>{siteKindLabel(k)}</option>{/each}
+        </select>
+      </label>
+      <label class="field">
+        <span>Notes</span>
+        <textarea class="input" rows="3" bind:value={siteForm.notes}></textarea>
+      </label>
+      <div class="modal-foot">
+        <button class="btn" type="button" onclick={closeModal}>Cancel</button>
+        <button class="btn primary" type="submit" disabled={busy}>{siteForm.id ? 'Save' : 'Create site'}</button>
+      </div>
+    </form>
+  </Modal>
+{/if}
+
+{#if modal === 'rack'}
+  <Modal title={rackForm.id ? 'Edit rack' : 'New rack'} onclose={closeModal}>
+    <form class="stack" onsubmit={submitRack}>
+      <label class="field">
+        <span>Name</span>
+        <input class="input" bind:value={rackForm.name} required maxlength="120" />
+      </label>
+      <label class="field">
+        <span>Height (U)</span>
+        <input class="input" type="number" min="1" max="60" bind:value={rackForm.u_height} required />
+      </label>
+      <label class="field">
+        <span>Notes</span>
+        <textarea class="input" rows="3" bind:value={rackForm.notes}></textarea>
+      </label>
+      <div class="modal-foot">
+        <button class="btn" type="button" onclick={closeModal}>Cancel</button>
+        <button class="btn primary" type="submit" disabled={busy}>{rackForm.id ? 'Save' : 'Create rack'}</button>
+      </div>
+    </form>
+  </Modal>
+{/if}
+
+{#if modal === 'device'}
+  <Modal title="Add device" onclose={closeModal}>
+    <form class="stack" onsubmit={submitDevice}>
+      <div class="grid-2">
+        <label class="field">
+          <span>Name</span>
+          <input class="input" bind:value={deviceForm.name} required maxlength="120" />
+        </label>
+        <label class="field">
+          <span>Role</span>
+          <input class="input" bind:value={deviceForm.role} placeholder="e.g. NAS" />
+        </label>
+      </div>
+      <div class="grid-2">
+        <label class="field">
+          <span>Category</span>
+          <select class="input" bind:value={deviceForm.category}>
+            {#each DEVICE_CATEGORIES as c (c)}<option value={c}>{c}</option>{/each}
+          </select>
+        </label>
+        <label class="field">
+          <span>Status</span>
+          <select class="input" bind:value={deviceForm.status}>
+            {#each DEVICE_STATUSES as s (s)}<option value={s}>{s}</option>{/each}
+          </select>
+        </label>
+      </div>
+      <div class="grid-2">
+        <label class="field">
+          <span>Make</span>
+          <input class="input" bind:value={deviceForm.make} />
+        </label>
+        <label class="field">
+          <span>Model</span>
+          <input class="input" bind:value={deviceForm.model} />
+        </label>
+      </div>
+      <div class="grid-2">
+        <label class="field">
+          <span>Height (U)</span>
+          <input class="input" type="number" min="1" max="60" bind:value={deviceForm.u_height} />
+        </label>
+        <label class="field">
+          <span>Mount face</span>
+          <select class="input" bind:value={deviceForm.mount_face}>
+            {#each MOUNT_FACES as f (f)}<option value={f}>{f}</option>{/each}
+          </select>
+        </label>
+      </div>
+      <label class="field">
+        <span>Notes</span>
+        <textarea class="input" rows="2" bind:value={deviceForm.notes}></textarea>
+      </label>
+      <p class="small muted">Added as unplaced in {site?.name}. Drag it into the rack afterwards.</p>
+      <div class="modal-foot">
+        <button class="btn" type="button" onclick={closeModal}>Cancel</button>
+        <button class="btn primary" type="submit" disabled={busy}>Add device</button>
+      </div>
+    </form>
+  </Modal>
+{/if}
+
+{#if toast}
+  <div class="toast" class:error={toast.kind === 'error'} role="status">{toast.text}</div>
+{/if}
+
+<style>
+  .site-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 8px;
+    flex-wrap: wrap;
+  }
+
+  .site-chips {
+    display: flex;
+    gap: 4px;
+    padding-bottom: 2px;
+  }
+
+  .site-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 11px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--fg-2);
+    font-weight: 550;
+    white-space: nowrap;
+  }
+
+  .site-chip:hover {
+    background: var(--surface-3);
+  }
+
+  .site-chip.active {
+    background: var(--surface);
+    border-color: var(--border);
+    color: var(--fg);
+    box-shadow: var(--shadow);
+  }
+
+  .chip-kind {
+    font-size: 11px;
+    color: var(--muted);
+    font-weight: 500;
+  }
+
+  .site-notes {
+    margin: -2px 0 12px;
+  }
+
+  .racks-layout {
+    display: grid;
+    grid-template-columns: 220px minmax(0, 1fr) 360px;
+    gap: 14px;
+    align-items: start;
+  }
+
+  .left-col,
+  .center-col,
+  .right-col {
+    min-width: 0;
+  }
+
+  .list,
+  .tray {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .list-item,
+  .tray-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 12px;
+    border: 0;
+    border-bottom: 1px solid var(--border);
+    background: transparent;
+    text-align: left;
+    width: 100%;
+    color: var(--fg);
+  }
+
+  .tray-item {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .list-item:last-child,
+  .tray-item:last-child {
+    border-bottom: 0;
+  }
+
+  .list-item:hover,
+  .tray-item:hover {
+    background: var(--surface-2);
+  }
+
+  .list-item.active,
+  .tray-item.active {
+    background: var(--accent-soft);
+  }
+
+  .tray-item.editable {
+    cursor: grab;
+  }
+
+  .item-name {
+    font-weight: 550;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+  }
+
+  .tray-hint {
+    padding: 8px 12px 10px;
+    border-top: 1px solid var(--border);
+  }
+
+  .rack-card {
+    padding: 14px;
+  }
+
+  .rack-head {
+    margin-bottom: 10px;
+    flex-wrap: wrap;
+  }
+
+  .rack-notes {
+    margin: -4px 0 10px;
+  }
+
+  .rack-wrap {
+    padding: 2px 0;
+    overflow-x: auto;
+  }
+
+  .rack-hint {
+    margin-top: 10px;
+    text-align: center;
+  }
+
+  .hint-card {
+    padding: 16px;
+  }
+
+  .empty-card {
+    padding: 36px 24px;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    align-items: center;
+    max-width: 520px;
+    margin: 40px auto;
+  }
+
+  @media (max-width: 1250px) {
+    .racks-layout {
+      grid-template-columns: 200px minmax(0, 1fr);
+    }
+    .right-col {
+      grid-column: 1 / -1;
+    }
+  }
+
+  @media (max-width: 767px) {
+    .racks-layout {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .right-col {
+      grid-column: auto;
+    }
+    .rack-card {
+      padding: 10px 4px;
+    }
+    .rack-head {
+      padding: 0 8px;
+    }
+    .rack-notes,
+    .rack-hint {
+      padding: 0 8px;
+    }
+  }
+</style>
