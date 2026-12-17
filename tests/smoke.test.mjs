@@ -621,6 +621,18 @@ async function main() {
     assert.ok(restored.interfaces.some((i) => i.address === '10.9.9.1/24'));
     assert.equal((await admin.page('/shares')).body.includes('No public links yet.'), true);
     await admin.cmdFail('backup.import', { data: { format: 'nope' } }, 400);
+    await admin.cmdFail('backup.import', { data: { format: 'raktrak-backup', version: 1 } }, 400);
+    const stillRestored = await admin.exportData();
+    assert.equal(stillRestored.sites.length, before.sites);
+    const unplacedRestored = restored.devices.find((d) => d.rack_id == null);
+    assert.ok(unplacedRestored, 'expected an unplaced device in the restored workspace');
+    const unplacedShare = await admin.cmd('share.create', {
+      resource_type: 'device',
+      resource_id: unplacedRestored.id
+    });
+    const pubUnplaced = await pub.page(`/s/${unplacedShare.token}`);
+    assert.equal(pubUnplaced.status, 200);
+    assert.ok(pubUnplaced.body.includes(unplacedRestored.name));
     // Second user inventory untouched by admin's replacement.
     const bobExport = await bob.exportData();
     assert.equal(bobExport.sites.length, 0);

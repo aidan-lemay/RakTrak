@@ -17,7 +17,6 @@ import {
 type R = Record<string, unknown>;
 
 function list(value: unknown, name: string): R[] {
-  if (value == null) return [];
   if (!Array.isArray(value)) throw new CommandError(`Invalid backup: "${name}" must be a list`);
   return value.map((v) => (v && typeof v === 'object' && !Array.isArray(v) ? (v as R) : {}));
 }
