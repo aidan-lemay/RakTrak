@@ -131,6 +131,18 @@
     }
   }
 
+  async function savePoolTemplate(pool) {
+    busy = true;
+    try {
+      await command('template.create', { kind: 'pool', source_id: pool.id });
+      notify('Saved as pool template');
+    } catch (err) {
+      notify(err.message || 'Could not save template', 'error');
+    } finally {
+      busy = false;
+    }
+  }
+
   async function deletePool(pool) {
     if (!confirm(`Delete pool "${pool.name}"? Drives stay in inventory but leave the pool.`)) return;
     busy = true;
@@ -306,6 +318,7 @@
             </div>
             <div class="row edit-only">
               <button class="btn ghost sm" onclick={() => openPoolModal(p)} disabled={busy}>Edit pool</button>
+              <button class="btn ghost sm" onclick={() => savePoolTemplate(p)} disabled={busy}>Save as template</button>
               <span class="spacer"></span>
               <button class="btn ghost sm danger" onclick={() => deletePool(p)} disabled={busy}>Delete</button>
             </div>

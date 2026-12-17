@@ -203,6 +203,19 @@
     }
   }
 
+  async function saveRackTemplate() {
+    if (!rack) return;
+    busy = true;
+    try {
+      await command('template.create', { kind: 'rack', source_id: rack.id });
+      notify('Saved as rack template');
+    } catch (err) {
+      notify(err.message || 'Could not save template', 'error');
+    } finally {
+      busy = false;
+    }
+  }
+
   async function placeDevice(devId, uStart) {
     if (!rack) return;
     dragging = null;
@@ -338,6 +351,7 @@
                 <button class:active={face === 'rear'} onclick={() => (face = 'rear')}>Rear</button>
               </div>
               <button class="btn ghost sm edit-only" onclick={() => openRackModal(rack)} disabled={busy}>Edit</button>
+              <button class="btn ghost sm edit-only" onclick={saveRackTemplate} disabled={busy}>Save as template</button>
               <button class="btn ghost sm danger edit-only" onclick={deleteRack} disabled={busy}>Delete</button>
             </div>
           </div>

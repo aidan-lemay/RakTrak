@@ -153,6 +153,17 @@
     }, 'Device duplicated (unplaced)');
   }
 
+  async function saveDeviceTemplate() {
+    await run(() => command('template.create', { kind: 'device', source_id: device.id }), 'Saved as device template');
+  }
+
+  async function saveSectionTemplate(section) {
+    await run(
+      () => command('template.create', { kind: 'bay_section', source_id: section.id }),
+      'Saved bay section template'
+    );
+  }
+
   async function remove() {
     if (!confirm(`Delete "${device.name}"? Its drives stay in inventory as unassigned.`)) return;
     busy = true;
@@ -384,6 +395,7 @@
         <button class="btn primary" onclick={save} disabled={busy}>Save changes</button>
         <span class="spacer"></span>
         <button class="btn ghost sm" onclick={duplicate} disabled={busy}>Duplicate</button>
+        <button class="btn ghost sm" onclick={saveDeviceTemplate} disabled={busy}>Save as template</button>
         <button class="btn danger sm" onclick={remove} disabled={busy}>Delete</button>
       </div>
 
@@ -491,7 +503,10 @@
                 <span class="iface-label">{s.name}</span>
                 <span class="small muted">{s.face} · {s.form_factor}</span>
               </div>
-              <button class="btn ghost sm danger edit-only" type="button" onclick={() => deleteBaySection(s)} disabled={busy}>Remove section</button>
+              <span class="row tight edit-only">
+                <button class="btn ghost sm" type="button" onclick={() => saveSectionTemplate(s)} disabled={busy}>Save as template</button>
+                <button class="btn ghost sm danger" type="button" onclick={() => deleteBaySection(s)} disabled={busy}>Remove section</button>
+              </span>
             </div>
             <div class="bay-map" style="grid-template-columns: repeat({s.columns}, minmax(0, 1fr))">
               {#each s.bayList as b (b.id)}

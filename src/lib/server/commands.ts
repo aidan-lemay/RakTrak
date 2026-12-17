@@ -15,6 +15,7 @@ import {
 import { all, get, run, tx, type SqlParam } from './db';
 import { CommandError } from './errors';
 import { findConflict } from '$lib/rack';
+import { captureTemplate, instantiateTemplate } from './templates';
 import {
   DEVICE_CATEGORIES,
   DEVICE_STATUSES,
@@ -33,7 +34,8 @@ import {
   type NetInterface,
   type Pool,
   type Rack,
-  type Site
+  type Site,
+  type Template
 } from '$lib/types';
 
 export interface CommandContext {
@@ -230,6 +232,19 @@ function ownedDrive(userId: number, id: number): Drive {
   const row = get<Drive>('SELECT * FROM drives WHERE id = ? AND user_id = ?', [id, userId]);
   if (!row) throw new CommandError('Drive not found', 404);
   return row;
+}
+
+function ownedTemplate(userId: number, id: number): Template {
+  const row = get<Template & { payload: string }>('SELECT * FROM templates WHERE id = ? AND user_id = ?', [id, userId]);
+  if (!row) throw new CommandError('Template not found', 404);
+  let payload: Record<string, unknown> = {};
+  try {
+    const parsed: unknown = JSON.parse(row.payload);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) payload = parsed as Record<string, unknown>;
+  } catch {
+    payload = {};
+  }
+  return { ...row, payload };
 }
 
 function deviceSite(userId: number, deviceId: number): number {
@@ -922,6 +937,57 @@ export function dispatch(
       }
       run('DELETE FROM drives WHERE id = ? AND user_id = ?', [id, user.id]);
       return { data: { id } };
+    }
+
+    // --- Templates ---
+    case 'template.create': {
+      const user = requireUser(ctx);
+      const kind = asEnum(payload.kind, 'template kind', ['device', 'rack', 'bay_section', 'pool'] as const);
+      const sourceId = asInt(payload.source_id, 'source id');
+      const captured = captureTemplate(user.id, kind, sourceId);
+      const name = asStr(payload.name ?? '', 'name', 120) || captured.name;
+      const description = asStr(payload.description ?? '', 'description', 1000);
+      const id = run(
+        'INSERT INTO templates(user_id, kind, name, description, payload) VALUES(?, ?, ?, ?, ?)',
+        [user.id, captured.kind, name, description, JSON.stringify(captured.payload)]
+      ).id;
+      return { data: { id } };
+    }
+    case 'template.update': {
+      const user = requireUser(ctx);
+      const id = asInt(payload.id, 'template id');
+      ownedTemplate(user.id, id);
+      const name = asRequiredStr(payload.name, 'name', 120);
+      const description = asStr(payload.description ?? '', 'description', 1000);
+      run("UPDATE templates SET name = ?, description = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ? AND user_id = ?", [
+        name,
+        description,
+        id,
+        user.id
+      ]);
+      return { data: { id } };
+    }
+    case 'template.delete': {
+      const user = requireUser(ctx);
+      const id = asInt(payload.id, 'template id');
+      ownedTemplate(user.id, id);
+      tx(() => {
+        removeShares('template', id);
+        run('DELETE FROM templates WHERE id = ? AND user_id = ?', [id, user.id]);
+      });
+      return { data: { id } };
+    }
+    case 'template.instantiate': {
+      const user = requireUser(ctx);
+      const id = asInt(payload.id, 'template id');
+      const tpl = ownedTemplate(user.id, id);
+      const result = instantiateTemplate(user.id, tpl, {
+        site_id: payload.site_id,
+        device_id: payload.device_id,
+        owner_device_id: payload.owner_device_id,
+        name: payload.name
+      });
+      return { data: result };
     }
     default:
       throw new CommandError(`Unknown action: ${action}`, 404);
