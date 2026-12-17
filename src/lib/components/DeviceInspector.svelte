@@ -1,15 +1,35 @@
 <script>
   import { command } from '$lib/api';
-  import { DEVICE_CATEGORIES, DEVICE_STATUSES, MOUNT_FACES } from '$lib/types';
+  import Modal from '$lib/components/Modal.svelte';
+  import ConnectionForm from '$lib/components/ConnectionForm.svelte';
+  import {
+    DEVICE_CATEGORIES,
+    DEVICE_STATUSES,
+    MOUNT_FACES,
+    PORT_KINDS,
+    VIRTUAL_KINDS
+  } from '$lib/types';
 
   let { device, ws, onnotify = () => {}, ondelete = () => {}, onselect = () => {} } = $props();
 
-  let tabs = $derived([{ key: 'overview', label: 'Overview' }]);
+  let tabs = $derived([
+    { key: 'overview', label: 'Overview' },
+    { key: 'interfaces', label: 'Interfaces' }
+  ]);
   let tab = $state('overview');
   let draft = $state({});
   let placeRackId = $state('');
   let placeU = $state(1);
   let busy = $state(false);
+
+  let showBulk = $state(false);
+  let bulk = $state({ prefix: 'eth', start: 1, count: 8, kind: 'rj45', speed: '1GbE', face: 'front', group_name: '' });
+  let showVirtual = $state(false);
+  let virtualForm = $state({ label: '', kind: 'wireguard', address: '', notes: '' });
+  let editingIface = $state(null);
+  let ifaceForm = $state({});
+  let connectPreset = $state(null);
+  let editConnection = $state(null);
 
   $effect(() => {
     draft = {
@@ -31,6 +51,22 @@
   let siteRacks = $derived(ws.racks.filter((r) => r.site_id === device.site_id));
   let currentRack = $derived(ws.racks.find((r) => r.id === device.rack_id) || null);
   let unplaced = $derived(device.rack_id == null);
+
+  let deviceIfaces = $derived(ws.interfaces.filter((i) => i.device_id === device.id));
+  let physicalIfaces = $derived(
+    deviceIfaces
+      .filter((i) => i.medium === 'physical')
+      .sort(
+        (a, b) =>
+          (a.face === b.face ? 0 : a.face === 'front' ? -1 : 1) ||
+          (a.position || 9999) - (b.position || 9999) ||
+          a.sort_order - b.sort_order ||
+          a.id - b.id
+      )
+  );
+  let virtualIfaces = $derived(deviceIfaces.filter((i) => i.medium === 'virtual').sort((a, b) => a.sort_order - b.sort_order || a.id - b.id));
+  let ifaceById = $derived(new Map(ws.interfaces.map((i) => [i.id, i])));
+  let deviceById = $derived(new Map(ws.devices.map((d) => [d.id, d])));
 
   async function run(fn, okMessage) {
     busy = true;
@@ -99,6 +135,94 @@
 
   function setTab(next) {
     tab = next;
+  }
+
+  function connectionsFor(ifaceId) {
+    return ws.connections.filter((c) => c.a_interface_id === ifaceId || c.b_interface_id === ifaceId);
+  }
+
+  function peerText(c, ifaceId) {
+    const otherId = c.a_interface_id === ifaceId ? c.b_interface_id : c.a_interface_id;
+    if (!otherId) return c.external_label || 'External';
+    const other = ifaceById.get(otherId);
+    const dev = other ? deviceById.get(other.device_id) : null;
+    return `${dev?.name || 'Device'} · ${other?.label || 'port'}`;
+  }
+
+  async function addBulkPorts(e) {
+    e.preventDefault();
+    await run(
+      () =>
+        command('interface.bulkCreate', {
+          device_id: device.id,
+          ...bulk,
+          start: Number(bulk.start),
+          count: Number(bulk.count)
+        }),
+      `${bulk.count} ports added`
+    );
+    showBulk = false;
+  }
+
+  async function addVirtual(e) {
+    e.preventDefault();
+    await run(
+      () =>
+        command('interface.create', {
+          device_id: device.id,
+          ...virtualForm,
+          medium: 'virtual'
+        }),
+      'Virtual interface added'
+    );
+    virtualForm = { label: '', kind: 'wireguard', address: '', notes: '' };
+    showVirtual = false;
+  }
+
+  function openEditIface(iface) {
+    ifaceForm = {
+      id: iface.id,
+      medium: iface.medium,
+      label: iface.label,
+      kind: iface.kind,
+      group_name: iface.group_name,
+      speed: iface.speed,
+      face: iface.face,
+      position: iface.position,
+      address: iface.address,
+      notes: iface.notes
+    };
+    editingIface = iface;
+  }
+
+  async function saveIface(e) {
+    e.preventDefault();
+    await run(
+      () =>
+        command('interface.update', {
+          id: ifaceForm.id,
+          label: ifaceForm.label,
+          kind: ifaceForm.kind,
+          group_name: ifaceForm.group_name,
+          speed: ifaceForm.speed,
+          face: ifaceForm.face,
+          position: Number(ifaceForm.position),
+          address: ifaceForm.address,
+          notes: ifaceForm.notes
+        }),
+      'Interface saved'
+    );
+    editingIface = null;
+  }
+
+  async function deleteIface(iface) {
+    if (!confirm(`Delete interface "${iface.label}"? Any connection on it is removed.`)) return;
+    await run(() => command('interface.delete', { id: iface.id }), 'Interface deleted');
+  }
+
+  async function disconnect(conn) {
+    if (!confirm('Remove this connection?')) return;
+    await run(() => command('connection.delete', { id: conn.id }), 'Connection removed');
   }
 </script>
 
@@ -215,10 +339,247 @@
     </div>
   {/if}
 
-  {#if tab !== 'overview'}
-    <div class="empty">Nothing here yet.</div>
+  {#if tab === 'interfaces'}
+    <div class="stack">
+      <div class="row between">
+        <span class="section-title">Physical ports</span>
+        <button class="btn ghost sm edit-only" onclick={() => (showBulk = !showBulk)} disabled={busy}>Add ports</button>
+      </div>
+
+      {#if showBulk}
+        <form class="subform stack-sm edit-only" onsubmit={addBulkPorts}>
+          <div class="grid-3">
+            <label class="field">
+              <span>Prefix</span>
+              <input class="input sm" bind:value={bulk.prefix} maxlength="40" placeholder="eth" />
+            </label>
+            <label class="field">
+              <span>First number</span>
+              <input class="input sm" type="number" min="0" max="9999" bind:value={bulk.start} />
+            </label>
+            <label class="field">
+              <span>Count</span>
+              <input class="input sm" type="number" min="1" max="96" bind:value={bulk.count} />
+            </label>
+          </div>
+          <div class="grid-2">
+            <label class="field">
+              <span>Port kind</span>
+              <input class="input sm" bind:value={bulk.kind} list="port-kinds" />
+            </label>
+            <label class="field">
+              <span>Speed</span>
+              <input class="input sm" bind:value={bulk.speed} placeholder="1GbE" />
+            </label>
+          </div>
+          <div class="grid-2">
+            <label class="field">
+              <span>Face</span>
+              <select class="input sm" bind:value={bulk.face}>
+                <option value="front">front</option>
+                <option value="rear">rear</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Group</span>
+              <input class="input sm" bind:value={bulk.group_name} placeholder="Optional" />
+            </label>
+          </div>
+          <div class="row">
+            <button class="btn primary sm" type="submit" disabled={busy}>Add {bulk.count} ports</button>
+            <button class="btn ghost sm" type="button" onclick={() => (showBulk = false)}>Cancel</button>
+          </div>
+        </form>
+      {/if}
+
+      {#if physicalIfaces.length === 0}
+        <div class="empty small">No physical ports yet.</div>
+      {:else}
+        {#each ['front', 'rear'] as f (f)}
+          {@const list = physicalIfaces.filter((i) => i.face === f)}
+          {#if list.length > 0}
+            <div class="stack-sm">
+              <span class="small muted">{f} face</span>
+              {#each list as i (i.id)}
+                <div class="iface-row">
+                  <div class="iface-main">
+                    <span class="mono iface-label">{i.label}</span>
+                    <span class="small muted">
+                      {i.kind}{i.speed ? ` · ${i.speed}` : ''}{i.group_name ? ` · ${i.group_name}` : ''}{i.position ? ` · pos ${i.position}` : ''}
+                    </span>
+                  </div>
+                  <div class="iface-links">
+                    {#each connectionsFor(i.id) as c (c.id)}
+                      <span class="badge accent" title={`${c.link_kind}${c.protocol ? ` · ${c.protocol}` : ''}${c.label ? ` · ${c.label}` : ''}`}>
+                        → {peerText(c, i.id)}
+                      </span>
+                      <span class="row tight edit-only">
+                        <button class="btn ghost sm" onclick={() => (editConnection = c)} disabled={busy}>Edit link</button>
+                        <button class="btn ghost sm danger" onclick={() => disconnect(c)} disabled={busy}>Unlink</button>
+                      </span>
+                    {/each}
+                    {#if connectionsFor(i.id).length === 0}
+                      <button class="btn ghost sm edit-only" onclick={() => (connectPreset = { a_interface_id: i.id })} disabled={busy}>Connect</button>
+                    {/if}
+                  </div>
+                  <div class="row tight edit-only">
+                    <button class="btn ghost sm" onclick={() => openEditIface(i)} disabled={busy}>Edit</button>
+                    <button class="btn ghost sm danger" onclick={() => deleteIface(i)} disabled={busy}>Delete</button>
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
+        {/each}
+      {/if}
+
+      <hr class="hr" />
+
+      <div class="row between">
+        <span class="section-title">Virtual interfaces</span>
+        <button class="btn ghost sm edit-only" onclick={() => (showVirtual = !showVirtual)} disabled={busy}>Add virtual</button>
+      </div>
+
+      {#if showVirtual}
+        <form class="subform stack-sm edit-only" onsubmit={addVirtual}>
+          <div class="grid-2">
+            <label class="field">
+              <span>Label</span>
+              <input class="input sm" bind:value={virtualForm.label} placeholder="wg0, tailscale0, vmbr0" required maxlength="60" />
+            </label>
+            <label class="field">
+              <span>Kind</span>
+              <select class="input sm" bind:value={virtualForm.kind}>
+                {#each VIRTUAL_KINDS as k (k)}<option value={k}>{k}</option>{/each}
+              </select>
+            </label>
+          </div>
+          <div class="grid-2">
+            <label class="field">
+              <span>Address / CIDR</span>
+              <input class="input sm" bind:value={virtualForm.address} placeholder="10.8.0.2/24" maxlength="120" />
+            </label>
+            <label class="field">
+              <span>Notes</span>
+              <input class="input sm" bind:value={virtualForm.notes} maxlength="2000" />
+            </label>
+          </div>
+          <div class="row">
+            <button class="btn primary sm" type="submit" disabled={busy}>Add virtual interface</button>
+            <button class="btn ghost sm" type="button" onclick={() => (showVirtual = false)}>Cancel</button>
+          </div>
+        </form>
+      {/if}
+
+      {#if virtualIfaces.length === 0}
+        <div class="empty small">No virtual interfaces yet. Add WireGuard, Tailscale, bridge, veth, and similar endpoints here.</div>
+      {:else}
+        {#each virtualIfaces as i (i.id)}
+          <div class="iface-row">
+            <div class="iface-main">
+              <span class="mono iface-label">{i.label}</span>
+              <span class="small muted">
+                {i.kind}{i.address ? ` · ${i.address}` : ''}{i.notes ? ` · ${i.notes}` : ''}
+              </span>
+            </div>
+            <div class="iface-links">
+              {#each connectionsFor(i.id) as c (c.id)}
+                <span class="badge accent" title={`${c.link_kind}${c.protocol ? ` · ${c.protocol}` : ''}`}>
+                  → {peerText(c, i.id)}
+                </span>
+                <span class="row tight edit-only">
+                  <button class="btn ghost sm" onclick={() => (editConnection = c)} disabled={busy}>Edit link</button>
+                  <button class="btn ghost sm danger" onclick={() => disconnect(c)} disabled={busy}>Unlink</button>
+                </span>
+              {/each}
+              <button class="btn ghost sm edit-only" onclick={() => (connectPreset = { a_interface_id: i.id })} disabled={busy}>Connect</button>
+            </div>
+            <div class="row tight edit-only">
+              <button class="btn ghost sm" onclick={() => openEditIface(i)} disabled={busy}>Edit</button>
+              <button class="btn ghost sm danger" onclick={() => deleteIface(i)} disabled={busy}>Delete</button>
+            </div>
+          </div>
+        {/each}
+      {/if}
+    </div>
   {/if}
 </div>
+
+<datalist id="port-kinds">
+  {#each PORT_KINDS as k (k)}<option value={k}></option>{/each}
+</datalist>
+
+{#if editingIface}
+  <Modal title={`Edit ${editingIface.label}`} onclose={() => (editingIface = null)}>
+    <form class="stack" onsubmit={saveIface}>
+      <div class="grid-2">
+        <label class="field">
+          <span>Label</span>
+          <input class="input" bind:value={ifaceForm.label} required maxlength="60" />
+        </label>
+        <label class="field">
+          <span>Kind</span>
+          <input class="input" bind:value={ifaceForm.kind} list={ifaceForm.medium === 'virtual' ? 'virtual-kinds' : 'port-kinds'} required maxlength="40" />
+        </label>
+      </div>
+      {#if ifaceForm.medium === 'physical'}
+        <div class="grid-2">
+          <label class="field">
+            <span>Face</span>
+            <select class="input" bind:value={ifaceForm.face}>
+              <option value="front">front</option>
+              <option value="rear">rear</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Position</span>
+            <input class="input" type="number" min="0" max="999" bind:value={ifaceForm.position} />
+          </label>
+        </div>
+        <div class="grid-2">
+          <label class="field">
+            <span>Speed</span>
+            <input class="input" bind:value={ifaceForm.speed} maxlength="40" />
+          </label>
+          <label class="field">
+            <span>Group</span>
+            <input class="input" bind:value={ifaceForm.group_name} maxlength="80" />
+          </label>
+        </div>
+      {/if}
+      <label class="field">
+        <span>Address / CIDR</span>
+        <input class="input" bind:value={ifaceForm.address} maxlength="120" />
+      </label>
+      <label class="field">
+        <span>Notes</span>
+        <textarea class="input" rows="2" bind:value={ifaceForm.notes} maxlength="2000"></textarea>
+      </label>
+      <div class="modal-foot">
+        <button class="btn" type="button" onclick={() => (editingIface = null)}>Cancel</button>
+        <button class="btn primary" type="submit" disabled={busy}>Save interface</button>
+      </div>
+    </form>
+  </Modal>
+{/if}
+
+<datalist id="virtual-kinds">
+  {#each VIRTUAL_KINDS as k (k)}<option value={k}></option>{/each}
+</datalist>
+
+{#if connectPreset}
+  <Modal title="Connect interface" onclose={() => (connectPreset = null)}>
+    <ConnectionForm {ws} preset={connectPreset} onnotify={onnotify} onclose={() => (connectPreset = null)} />
+  </Modal>
+{/if}
+
+{#if editConnection}
+  {#key editConnection.id}
+    <Modal title="Edit connection" onclose={() => (editConnection = null)}>
+      <ConnectionForm {ws} connection={editConnection} onnotify={onnotify} onclose={() => (editConnection = null)} />
+    </Modal>
+  {/key}
+{/if}
 
 <style>
   .inspector {
@@ -259,5 +620,49 @@
 
   .u-input {
     width: 62px;
+  }
+
+  .subform {
+    padding: 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+  }
+
+  .iface-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+    padding: 7px 8px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+  }
+
+  .iface-main {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1 1 100px;
+  }
+
+  .iface-label {
+    font-weight: 650;
+    font-size: 12px;
+  }
+
+  .iface-links {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .badge {
+    max-width: 200px;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 </style>

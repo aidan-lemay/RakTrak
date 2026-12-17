@@ -18,11 +18,14 @@ import { findConflict } from '$lib/rack';
 import {
   DEVICE_CATEGORIES,
   DEVICE_STATUSES,
+  LINK_KINDS,
   MOUNT_FACES,
   SITE_KINDS,
   type Bay,
   type BaySection,
+  type Connection,
   type Device,
+  type NetInterface,
   type Rack,
   type Site
 } from '$lib/types';
@@ -105,6 +108,85 @@ function ownedDevice(userId: number, id: number): Device {
   const row = get<Device>('SELECT * FROM devices WHERE id = ? AND user_id = ?', [id, userId]);
   if (!row) throw new CommandError('Device not found', 404);
   return row;
+}
+
+function ownedInterface(userId: number, id: number): NetInterface {
+  const row = get<NetInterface>(
+    `SELECT i.* FROM interfaces i JOIN devices d ON d.id = i.device_id
+     WHERE i.id = ? AND d.user_id = ?`,
+    [id, userId]
+  );
+  if (!row) throw new CommandError('Interface not found', 404);
+  return row;
+}
+
+function ownedConnection(userId: number, id: number): Connection {
+  const row = get<Connection>('SELECT * FROM connections WHERE id = ? AND user_id = ?', [id, userId]);
+  if (!row) throw new CommandError('Connection not found', 404);
+  return row;
+}
+
+function assertUniqueLabel(deviceId: number, label: string, excludeId?: number): void {
+  const row = get<{ id: number }>(
+    'SELECT id FROM interfaces WHERE device_id = ? AND lower(label) = lower(?) AND id <> ?',
+    [deviceId, label, excludeId ?? 0]
+  );
+  if (row) throw new CommandError(`An interface labelled "${label}" already exists on this device`);
+}
+
+function readConnectionInput(
+  userId: number,
+  payload: Record<string, unknown>,
+  excludeConnectionId: number | null
+) {
+  const aId = asInt(payload.a_interface_id, 'A interface');
+  const a = ownedInterface(userId, aId);
+  const bId = asOptionalInt(payload.b_interface_id, 'B interface');
+  const externalLabel = asStr(payload.external_label ?? '', 'external label', 120);
+  let b: NetInterface | null = null;
+  if (bId != null) {
+    if (bId === aId) throw new CommandError('A connection needs two different endpoints');
+    b = ownedInterface(userId, bId);
+  } else if (!externalLabel) {
+    throw new CommandError('Pick a second interface or enter an external endpoint');
+  }
+
+  const linkKind = asEnum(payload.link_kind ?? 'cable', 'link type', LINK_KINDS);
+  if (linkKind === 'cable' && (a.medium !== 'physical' || (b && b.medium !== 'physical'))) {
+    throw new CommandError('Cable links need physical ports. Use a virtual link for virtual interfaces.');
+  }
+
+  const assertFree = (iface: NetInterface) => {
+    if (iface.medium !== 'physical') return;
+    const existing = get<{ id: number }>(
+      `SELECT id FROM connections
+       WHERE user_id = ? AND (a_interface_id = ? OR b_interface_id = ?) AND id <> ?`,
+      [userId, iface.id, iface.id, excludeConnectionId ?? 0]
+    );
+    if (existing) throw new CommandError(`Port "${iface.label}" is already connected`);
+  };
+  assertFree(a);
+  if (b) assertFree(b);
+
+  let lengthM: number | null = null;
+  if (linkKind === 'cable' && payload.length_m !== null && payload.length_m !== undefined && payload.length_m !== '') {
+    const n = Number(payload.length_m);
+    if (!Number.isFinite(n) || n < 0 || n > 10000) throw new CommandError('Invalid cable length');
+    lengthM = n;
+  }
+
+  return {
+    a_interface_id: aId,
+    b_interface_id: bId,
+    external_label: bId == null ? externalLabel : '',
+    link_kind: linkKind,
+    protocol: linkKind === 'virtual' ? asStr(payload.protocol ?? '', 'protocol', 60) : '',
+    cable_type: linkKind === 'cable' ? asStr(payload.cable_type ?? '', 'cable type', 80) : '',
+    color: linkKind === 'cable' ? asStr(payload.color ?? '', 'color', 40) : '',
+    length_m: lengthM,
+    label: asStr(payload.label ?? '', 'label', 120),
+    notes: asStr(payload.notes ?? '', 'notes', 5000)
+  };
 }
 
 function removeShares(resourceType: string, resourceId: number): void {
@@ -422,6 +504,148 @@ export function dispatch(
         removeShares('device', id);
         run('DELETE FROM devices WHERE id = ? AND user_id = ?', [id, user.id]);
       });
+      return { data: { id } };
+    }
+
+    // --- Interfaces ---
+    case 'interface.create': {
+      const user = requireUser(ctx);
+      const deviceId = asInt(payload.device_id, 'device');
+      ownedDevice(user.id, deviceId);
+      const label = asRequiredStr(payload.label, 'label', 60);
+      assertUniqueLabel(deviceId, label);
+      const medium = asEnum(payload.medium ?? 'physical', 'medium', ['physical', 'virtual'] as const);
+      const kind = asRequiredStr(payload.kind ?? (medium === 'virtual' ? 'wireguard' : 'rj45'), 'kind', 40);
+      const groupName = asStr(payload.group_name ?? '', 'group', 80);
+      const speed = asStr(payload.speed ?? '', 'speed', 40);
+      const face = medium === 'physical' ? asEnum(payload.face ?? 'front', 'face', ['front', 'rear'] as const) : 'front';
+      const position = medium === 'physical' ? asInt(payload.position ?? 0, 'position', 0, 999) : 0;
+      const address = asStr(payload.address ?? '', 'address', 120);
+      const notes = asStr(payload.notes ?? '', 'notes', 2000);
+      const maxOrder = get<{ m: number | null }>('SELECT MAX(sort_order) AS m FROM interfaces WHERE device_id = ?', [deviceId])?.m ?? 0;
+      const id = run(
+        `INSERT INTO interfaces(device_id, label, medium, kind, group_name, speed, face, position, address, notes, sort_order)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [deviceId, label, medium, kind, groupName, speed, face, position, address, notes, maxOrder + 1]
+      ).id;
+      return { data: { id } };
+    }
+    case 'interface.bulkCreate': {
+      const user = requireUser(ctx);
+      const deviceId = asInt(payload.device_id, 'device');
+      ownedDevice(user.id, deviceId);
+      const prefix = asStr(payload.prefix ?? '', 'prefix', 40);
+      const start = asInt(payload.start ?? 1, 'start number', 0, 9999);
+      const count = asInt(payload.count ?? 1, 'count', 1, 96);
+      const kind = asRequiredStr(payload.kind ?? 'rj45', 'port kind', 40);
+      const speed = asStr(payload.speed ?? '', 'speed', 40);
+      const face = asEnum(payload.face ?? 'front', 'face', ['front', 'rear'] as const);
+      const groupName = asStr(payload.group_name ?? '', 'group', 80);
+      const labels = Array.from({ length: count }, (_, i) => `${prefix}${start + i}`);
+      const existing = all<{ label: string }>('SELECT label FROM interfaces WHERE device_id = ?', [deviceId]);
+      const seen = new Set(existing.map((e) => e.label.toLowerCase()));
+      for (const label of labels) {
+        if (seen.has(label.toLowerCase())) {
+          throw new CommandError(`An interface labelled "${label}" already exists on this device`);
+        }
+      }
+      const maxOrder = get<{ m: number | null }>('SELECT MAX(sort_order) AS m FROM interfaces WHERE device_id = ?', [deviceId])?.m ?? 0;
+      tx(() => {
+        labels.forEach((label, i) => {
+          run(
+            `INSERT INTO interfaces(device_id, label, medium, kind, group_name, speed, face, position, address, notes, sort_order)
+             VALUES(?, ?, 'physical', ?, ?, ?, ?, ?, '', '', ?)`,
+            [deviceId, label, kind, groupName, speed, face, Math.min(999, start + i), maxOrder + i + 1]
+          );
+        });
+      });
+      return { data: { count } };
+    }
+    case 'interface.update': {
+      const user = requireUser(ctx);
+      const id = asInt(payload.id, 'interface id');
+      const iface = ownedInterface(user.id, id);
+      const label = asRequiredStr(payload.label, 'label', 60);
+      assertUniqueLabel(iface.device_id, label, id);
+      const kind = asRequiredStr(payload.kind ?? iface.kind, 'kind', 40);
+      const groupName = asStr(payload.group_name ?? '', 'group', 80);
+      const speed = asStr(payload.speed ?? '', 'speed', 40);
+      const address = asStr(payload.address ?? '', 'address', 120);
+      const notes = asStr(payload.notes ?? '', 'notes', 2000);
+      const face =
+        iface.medium === 'physical'
+          ? asEnum(payload.face ?? iface.face, 'face', ['front', 'rear'] as const)
+          : 'front';
+      const position =
+        iface.medium === 'physical' ? asInt(payload.position ?? iface.position, 'position', 0, 999) : 0;
+      run(
+        `UPDATE interfaces SET label = ?, kind = ?, group_name = ?, speed = ?, face = ?, position = ?,
+         address = ?, notes = ? WHERE id = ?`,
+        [label, kind, groupName, speed, face, position, address, notes, id]
+      );
+      return { data: { id } };
+    }
+    case 'interface.delete': {
+      const user = requireUser(ctx);
+      const id = asInt(payload.id, 'interface id');
+      ownedInterface(user.id, id);
+      run('DELETE FROM interfaces WHERE id = ?', [id]);
+      return { data: { id } };
+    }
+
+    // --- Connections ---
+    case 'connection.create': {
+      const user = requireUser(ctx);
+      const input = readConnectionInput(user.id, payload, null);
+      const id = run(
+        `INSERT INTO connections(user_id, a_interface_id, b_interface_id, external_label, link_kind, protocol,
+         cable_type, color, length_m, label, notes) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          user.id,
+          input.a_interface_id,
+          input.b_interface_id,
+          input.external_label,
+          input.link_kind,
+          input.protocol,
+          input.cable_type,
+          input.color,
+          input.length_m,
+          input.label,
+          input.notes
+        ]
+      ).id;
+      return { data: { id } };
+    }
+    case 'connection.update': {
+      const user = requireUser(ctx);
+      const id = asInt(payload.id, 'connection id');
+      ownedConnection(user.id, id);
+      const input = readConnectionInput(user.id, payload, id);
+      run(
+        `UPDATE connections SET a_interface_id = ?, b_interface_id = ?, external_label = ?, link_kind = ?,
+         protocol = ?, cable_type = ?, color = ?, length_m = ?, label = ?, notes = ? WHERE id = ? AND user_id = ?`,
+        [
+          input.a_interface_id,
+          input.b_interface_id,
+          input.external_label,
+          input.link_kind,
+          input.protocol,
+          input.cable_type,
+          input.color,
+          input.length_m,
+          input.label,
+          input.notes,
+          id,
+          user.id
+        ]
+      );
+      return { data: { id } };
+    }
+    case 'connection.delete': {
+      const user = requireUser(ctx);
+      const id = asInt(payload.id, 'connection id');
+      ownedConnection(user.id, id);
+      run('DELETE FROM connections WHERE id = ? AND user_id = ?', [id, user.id]);
       return { data: { id } };
     }
     default:
