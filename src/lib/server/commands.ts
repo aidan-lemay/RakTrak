@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import {
   allowSignup,
   changePassword,
@@ -34,6 +35,7 @@ import {
   type NetInterface,
   type Pool,
   type Rack,
+  type Share,
   type Site,
   type Template
 } from '$lib/types';
@@ -234,8 +236,40 @@ function ownedDrive(userId: number, id: number): Drive {
   return row;
 }
 
+function ownedShare(userId: number, id: number): Share {
+  const row = get<Share>('SELECT * FROM shares WHERE id = ? AND user_id = ?', [id, userId]);
+  if (!row) throw new CommandError('Share not found', 404);
+  return row;
+}
+
+function assertShareResource(userId: number, type: string, id: number): void {
+  const tables: Record<string, string> = { site: 'sites', rack: 'racks', device: 'devices', template: 'templates' };
+  const table = tables[type];
+  if (!table || !get(`SELECT id FROM ${table} WHERE id = ? AND user_id = ?`, [id, userId])) {
+    throw new CommandError('Shared item not found', 404);
+  }
+}
+
+function normalizeExpiry(raw: unknown): string | null {
+  if (raw == null || raw === '') return null;
+  const s = String(raw).trim();
+  if (!s) return null;
+  const iso = /^\d{4}-\d{2}-\d{2}$/.test(s) ? `${s}T23:59:59.999Z` : s;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) throw new CommandError('Invalid expiry date');
+  if (d.getTime() < Date.now() - 24 * 60 * 60 * 1000) throw new CommandError('Expiry date must be in the future');
+  return d.toISOString();
+}
+
+function newShareToken(): string {
+  return crypto.randomBytes(18).toString('base64url');
+}
+
 function ownedTemplate(userId: number, id: number): Template {
-  const row = get<Template & { payload: string }>('SELECT * FROM templates WHERE id = ? AND user_id = ?', [id, userId]);
+  const row = get<Omit<Template, 'payload'> & { payload: string }>(
+    'SELECT * FROM templates WHERE id = ? AND user_id = ?',
+    [id, userId]
+  );
   if (!row) throw new CommandError('Template not found', 404);
   let payload: Record<string, unknown> = {};
   try {
@@ -988,6 +1022,74 @@ export function dispatch(
         name: payload.name
       });
       return { data: result };
+    }
+
+    // --- Public shares ---
+    case 'share.create': {
+      const user = requireUser(ctx);
+      const resourceType = asEnum(payload.resource_type, 'resource type', ['site', 'rack', 'device', 'template'] as const);
+      const resourceId = asInt(payload.resource_id, 'resource');
+      assertShareResource(user.id, resourceType, resourceId);
+      const showNotes = asBool(payload.show_notes);
+      const showSerials = asBool(payload.show_serials);
+      const expiresAt = normalizeExpiry(payload.expires_at);
+      const label = asStr(payload.label ?? '', 'label', 120);
+      const token = newShareToken();
+      const id = run(
+        `INSERT INTO shares(user_id, resource_type, resource_id, token, show_notes, show_serials, expires_at, label)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
+        [user.id, resourceType, resourceId, token, showNotes ? 1 : 0, showSerials ? 1 : 0, expiresAt, label]
+      ).id;
+      return { data: { id, token } };
+    }
+    case 'share.update': {
+      const user = requireUser(ctx);
+      const id = asInt(payload.id, 'share id');
+      const share = ownedShare(user.id, id);
+      const showNotes = Object.prototype.hasOwnProperty.call(payload, 'show_notes')
+        ? asBool(payload.show_notes)
+        : !!share.show_notes;
+      const showSerials = Object.prototype.hasOwnProperty.call(payload, 'show_serials')
+        ? asBool(payload.show_serials)
+        : !!share.show_serials;
+      const expiresAt = Object.prototype.hasOwnProperty.call(payload, 'expires_at')
+        ? normalizeExpiry(payload.expires_at)
+        : share.expires_at;
+      const label = Object.prototype.hasOwnProperty.call(payload, 'label')
+        ? asStr(payload.label ?? '', 'label', 120)
+        : share.label;
+      run(
+        'UPDATE shares SET show_notes = ?, show_serials = ?, expires_at = ?, label = ? WHERE id = ? AND user_id = ?',
+        [showNotes ? 1 : 0, showSerials ? 1 : 0, expiresAt, label, id, user.id]
+      );
+      return { data: { id } };
+    }
+    case 'share.regenerate': {
+      const user = requireUser(ctx);
+      const id = asInt(payload.id, 'share id');
+      ownedShare(user.id, id);
+      const token = newShareToken();
+      run('UPDATE shares SET token = ? WHERE id = ? AND user_id = ?', [token, id, user.id]);
+      return { data: { id, token } };
+    }
+    case 'share.revoke': {
+      const user = requireUser(ctx);
+      const id = asInt(payload.id, 'share id');
+      ownedShare(user.id, id);
+      const revoked = asBool(payload.revoked);
+      run('UPDATE shares SET revoked_at = ? WHERE id = ? AND user_id = ?', [
+        revoked ? new Date().toISOString() : null,
+        id,
+        user.id
+      ]);
+      return { data: { id, revoked } };
+    }
+    case 'share.delete': {
+      const user = requireUser(ctx);
+      const id = asInt(payload.id, 'share id');
+      ownedShare(user.id, id);
+      run('DELETE FROM shares WHERE id = ? AND user_id = ?', [id, user.id]);
+      return { data: { id } };
     }
     default:
       throw new CommandError(`Unknown action: ${action}`, 404);

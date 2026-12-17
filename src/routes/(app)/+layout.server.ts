@@ -7,6 +7,7 @@ export const load = ({ locals, url }) => {
   if (!locals.user) throw redirect(302, `/login?next=${encodeURIComponent(url.pathname + url.search)}`);
   return {
     user: locals.user,
-    workspace: getWorkspace(locals.user.id)
+    workspace: getWorkspace(locals.user.id),
+    origin: url.origin
   };
 };
