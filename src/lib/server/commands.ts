@@ -17,6 +17,8 @@ import { all, get, run, tx, type SqlParam } from './db';
 import { CommandError } from './errors';
 import { findConflict } from '$lib/rack';
 import { captureTemplate, instantiateTemplate } from './templates';
+import { importBackup } from './backup';
+import { loadSample } from './sample';
 import {
   DEVICE_CATEGORIES,
   DEVICE_STATUSES,
@@ -1090,6 +1092,20 @@ export function dispatch(
       ownedShare(user.id, id);
       run('DELETE FROM shares WHERE id = ? AND user_id = ?', [id, user.id]);
       return { data: { id } };
+    }
+
+    // --- Backup / sample ---
+    case 'backup.import': {
+      const user = requireUser(ctx);
+      if (!payload.data || typeof payload.data !== 'object' || Array.isArray(payload.data)) {
+        throw new CommandError('Invalid backup payload');
+      }
+      const summary = importBackup(user.id, payload.data);
+      return { data: { summary } };
+    }
+    case 'sample.load': {
+      const user = requireUser(ctx);
+      return { data: loadSample(user.id) };
     }
     default:
       throw new CommandError(`Unknown action: ${action}`, 404);

@@ -1,0 +1,21 @@
+services:
+  raktrak:
+    build: .
+    image: raktrak:beta
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    volumes:
+      - raktrak-data:/data
+    environment:
+      DATA_DIR: /data
+      PORT: "3000"
+      BODY_SIZE_LIMIT: 10M
+      # Public origin used for links behind a reverse proxy:
+      # ORIGIN: https://raktrak.example.com
+      # Optional unattended bootstrap of the first admin (otherwise use the setup token in logs):
+      # ADMIN_EMAIL: you@example.com
+      # ADMIN_PASSWORD: change-me-please
+
+volumes:
+  raktrak-data:

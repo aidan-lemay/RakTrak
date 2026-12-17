@@ -244,7 +244,3 @@ export function tx<T>(fn: () => T): T {
     throw err;
   }
 }
-
-export function nowIso(): string {
-  return new Date().toISOString();
-}

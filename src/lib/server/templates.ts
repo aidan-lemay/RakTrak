@@ -489,21 +489,3 @@ export function instantiateTemplate(
   throw new CommandError('Invalid template kind');
 }
 
-export function templateSummary(template: Template): string {
-  const p = rec(template.payload);
-  if (template.kind === 'device') {
-    const ifaces = arr(p.interfaces).length;
-    const bays = arr(p.bay_sections).reduce((sum, s) => sum + arr(rec(s).bays).length, 0);
-    return `${p.u_height ?? 1}U · ${ifaces} interface${ifaces === 1 ? '' : 's'} · ${bays} bay${bays === 1 ? '' : 's'}`;
-  }
-  if (template.kind === 'rack') {
-    const devices = arr(p.devices).length;
-    const conns = arr(p.connections).length;
-    return `${p.u_height ?? 0}U · ${devices} device${devices === 1 ? '' : 's'} · ${conns} connection${conns === 1 ? '' : 's'}`;
-  }
-  if (template.kind === 'bay_section') {
-    const bays = arr(p.bays).length;
-    return `${p.columns ?? 0} columns · ${bays} bay${bays === 1 ? '' : 's'} · ${p.form_factor ?? ''}`;
-  }
-  return `Pool · ${p.kind ?? 'other'}`;
-}

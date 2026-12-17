@@ -372,6 +372,19 @@
     display: flex;
     flex-direction: column;
     gap: 18px;
+    min-width: 0;
+  }
+
+  .public-shell > :global(*) {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .public-shell .stack,
+  .public-shell section,
+  .public-shell .card {
+    min-width: 0;
+    max-width: 100%;
   }
 
   .public-head {
@@ -408,6 +421,7 @@
   .rack-wrap {
     overflow-x: auto;
     padding: 2px 0;
+    max-width: 100%;
   }
 
   .device-card {
@@ -464,6 +478,7 @@
   .bay-map {
     display: grid;
     gap: 4px;
+    min-width: 0;
   }
 
   .bay-cell {
@@ -501,8 +516,9 @@
 
   .pool-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
     gap: 12px;
+    min-width: 0;
   }
 
   .placement-card {

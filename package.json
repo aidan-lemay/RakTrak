@@ -13,7 +13,8 @@
     "preview": "vite preview",
     "start": "node build",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
-    "test": "node tests/smoke.test.mjs"
+    "test": "node tests/smoke.test.mjs",
+    "reset-password": "node scripts/reset-password.mjs"
   },
   "devDependencies": {
     "@sveltejs/adapter-node": "^5.5.8",
