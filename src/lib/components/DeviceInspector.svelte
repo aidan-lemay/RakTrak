@@ -4,6 +4,7 @@
   import ConnectionForm from '$lib/components/ConnectionForm.svelte';
   import DriveEditor from '$lib/components/DriveEditor.svelte';
   import { driveState, formatGb, poolHealthBadge } from '$lib/format';
+  import { calculatePoolCapacity } from '$lib/storage';
   import {
     BAY_TEMPLATES,
     DEVICE_CATEGORIES,
@@ -653,7 +654,7 @@
               <span class="badge">{p.kind}</span>
               <span class="badge" class:ok={poolHealthBadge(p.health) === 'ok'} class:warn={poolHealthBadge(p.health) === 'warn'} class:err={poolHealthBadge(p.health) === 'err'}>{p.health}</span>
               <span>{p.name}</span>
-              <span class="small muted">{formatGb(p.usable_capacity_gb)} usable</span>
+              <span class="small muted">{formatGb(calculatePoolCapacity(p, ws.pool_vdevs, ws.drives).effective_usable_gb)} usable</span>
             </div>
           {/each}
         {/if}

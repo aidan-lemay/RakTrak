@@ -11,6 +11,7 @@ import {
   MOUNT_FACES,
   POOL_HEALTH,
   POOL_KINDS,
+  POOL_LAYOUTS,
   SITE_KINDS
 } from '$lib/types';
 
@@ -59,7 +60,7 @@ export function exportBackup(userId: number): Record<string, unknown> {
   const ws = getWorkspace(userId);
   return {
     format: 'raktrak-backup',
-    version: 1,
+    version: 2,
     exported_at: new Date().toISOString(),
     sites: stripUser(ws.sites),
     racks: stripUser(ws.racks),
@@ -70,6 +71,7 @@ export function exportBackup(userId: number): Record<string, unknown> {
     bays: ws.bays,
     drives: stripUser(ws.drives),
     pools: stripUser(ws.pools),
+    pool_vdevs: ws.pool_vdevs,
     templates: ws.templates.map((t) => ({
       id: t.id,
       kind: t.kind,
@@ -87,8 +89,9 @@ export function importBackup(userId: number, raw: unknown): Record<string, numbe
     throw new CommandError('Invalid backup file');
   }
   const data = raw as R;
-  if (data.format !== 'raktrak-backup' || data.version !== 1) {
-    throw new CommandError('Unsupported backup file. Expected a RakTrak backup (version 1).');
+  const version = int(data.version, 0);
+  if (data.format !== 'raktrak-backup' || (version !== 1 && version !== 2)) {
+    throw new CommandError('Unsupported backup file. Expected a RakTrak backup (version 1 or 2).');
   }
 
   const sites = list(data.sites, 'sites');
@@ -99,6 +102,7 @@ export function importBackup(userId: number, raw: unknown): Record<string, numbe
   const baySections = list(data.bay_sections, 'bay_sections');
   const bays = list(data.bays, 'bays');
   const dryPools = list(data.pools, 'pools');
+  const poolVdevs = version === 2 ? list(data.pool_vdevs, 'pool_vdevs') : [];
   const drives = list(data.drives, 'drives');
   const templates = list(data.templates, 'templates');
 
@@ -112,6 +116,7 @@ export function importBackup(userId: number, raw: unknown): Record<string, numbe
     bays: 0,
     drives: 0,
     pools: 0,
+    pool_vdevs: 0,
     templates: 0
   };
 
@@ -304,6 +309,35 @@ export function importBackup(userId: number, raw: unknown): Record<string, numbe
       summary.pools += 1;
     }
 
+    const vdevMap = new Map<number, number>();
+    const vdevPoolMap = new Map<number, number>();
+    const defaultVdevByPool = new Map<number, number>();
+    for (const row of poolVdevs) {
+      const poolId = poolMap.get(int(row.pool_id, 0));
+      if (!poolId) continue;
+      const oldId = int(row.id, 0);
+      const id = run('INSERT INTO pool_vdevs(pool_id, name, layout, sort_order) VALUES(?, ?, ?, ?)', [
+        poolId,
+        reqStr(row.name, 'vdev-1', 80),
+        pick(row.layout, POOL_LAYOUTS, 'other'),
+        int(row.sort_order, 0)
+      ]).id;
+      if (oldId) vdevMap.set(oldId, id);
+      vdevPoolMap.set(id, poolId);
+      if (!defaultVdevByPool.has(poolId)) defaultVdevByPool.set(poolId, id);
+      summary.pool_vdevs += 1;
+    }
+    for (const newPoolId of poolMap.values()) {
+      if (!defaultVdevByPool.has(newPoolId)) {
+        const id = run("INSERT INTO pool_vdevs(pool_id, name, layout, sort_order) VALUES(?, 'vdev-1', 'other', 1)", [
+          newPoolId
+        ]).id;
+        vdevPoolMap.set(id, newPoolId);
+        defaultVdevByPool.set(newPoolId, id);
+        summary.pool_vdevs += 1;
+      }
+    }
+
     const usedSerials = new Set<string>();
     const usedBays = new Set<number>();
     for (const row of drives) {
@@ -311,16 +345,25 @@ export function importBackup(userId: number, raw: unknown): Record<string, numbe
       const bayId = mappedBay && !usedBays.has(mappedBay) ? mappedBay : null;
       if (bayId) usedBays.add(bayId);
       const mappedPool = poolMap.get(int(row.pool_id, 0)) ?? null;
+      let mappedVdev = vdevMap.get(int(row.vdev_id, 0)) ?? null;
+      if (mappedVdev != null && mappedPool != null && vdevPoolMap.get(mappedVdev) !== mappedPool) {
+        mappedVdev = null;
+      }
+      if (mappedPool == null) mappedVdev = null;
+      if (mappedPool != null && mappedVdev == null) {
+        mappedVdev = defaultVdevByPool.get(mappedPool) ?? null;
+      }
       let serial = str(row.serial, '', 120).trim();
       if (serial && usedSerials.has(serial)) serial = '';
       if (serial) usedSerials.add(serial);
       run(
-        `INSERT INTO drives(user_id, bay_id, pool_id, label, make, model, serial, capacity_gb, media, interface,
-         form_factor, status, filesystem, role, notes) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO drives(user_id, bay_id, pool_id, vdev_id, label, make, model, serial, capacity_gb, media, interface,
+         form_factor, status, filesystem, role, notes) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           userId,
           bayId,
           mappedPool,
+          mappedVdev,
           str(row.label, '', 120),
           str(row.make, '', 120),
           str(row.model, '', 120),

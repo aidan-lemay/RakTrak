@@ -1,6 +1,7 @@
 <script>
   import RackViewer from '$lib/components/RackViewer.svelte';
   import { driveState, formatGb, poolHealthBadge, siteKindLabel } from '$lib/format';
+  import { calculatePoolCapacity, POOL_LAYOUT_INFO } from '$lib/storage';
 
   let { data } = $props();
 
@@ -287,7 +288,8 @@
         <div class="pool-grid">
           {#each data.pools as p (p.id)}
             {@const members = (data.drives || []).filter((d) => d.pool_id === p.id)}
-            {@const raw = members.reduce((sum, d) => sum + Number(d.capacity_gb || 0), 0)}
+            {@const cap = calculatePoolCapacity(p, data.pool_vdevs || [], data.drives || [])}
+            {@const vdevs = (data.pool_vdevs || []).filter((v) => v.pool_id === p.id)}
             <div class="card stack-sm">
               <div class="row between">
                 <div>
@@ -296,15 +298,28 @@
                 </div>
                 <span class="badge dot" class:ok={poolHealthBadge(p.health) === 'ok'} class:warn={poolHealthBadge(p.health) === 'warn'} class:err={poolHealthBadge(p.health) === 'err'}>{p.health}</span>
               </div>
-              <div class="small">{formatGb(p.usable_capacity_gb)} usable · {formatGb(raw)} raw members</div>
+              <div class="small">
+                {formatGb(cap.effective_usable_gb)} usable {cap.manual_override ? '(manual)' : '(auto)'} · {formatGb(cap.raw_gb)} raw members
+              </div>
+              {#if vdevs.length > 0}
+                <div class="row tight">
+                  {#each vdevs as v (v.id)}
+                    {@const vr = cap.vdevs.find((x) => x.vdev.id === v.id)}
+                    <span class="badge">
+                      {v.name} · {POOL_LAYOUT_INFO[v.layout]?.label || v.layout} · {vr?.drive_count ?? 0} drives
+                    </span>
+                  {/each}
+                </div>
+              {/if}
               {#if p.notes}<p class="small notes">{p.notes}</p>{/if}
               {#each members as m (m.id)}
                 {@const info = m.bay_id != null ? bayById.get(m.bay_id) : null}
+                {@const vdev = vdevs.find((v) => v.id === m.vdev_id)}
                 {@const section = info ? sectionById.get(info.section_id) : null}
                 {@const dev = section ? deviceById.get(section.device_id) : null}
                 <div class="iface-line">
                   <span class="strong">{m.label || m.model || 'Drive'}</span>
-                  <span class="small muted">{formatGb(m.capacity_gb)} · {m.media}{m.role ? ` · ${m.role}` : ''}</span>
+                  <span class="small muted">{formatGb(m.capacity_gb)} · {m.media}{vdev ? ` · ${vdev.name} (${vdev.layout})` : ''}{m.role ? ` · ${m.role}` : ''}</span>
                   {#if info && dev}
                     <span class="badge">{dev.name} · {info.label}</span>
                   {:else}

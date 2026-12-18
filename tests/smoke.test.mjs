@@ -642,6 +642,78 @@ async function main() {
     const crossSite = await admin.cmdFail('drive.update', { ...reinstallPayload, bay_id: cloudBayId }, 400);
     assert.match(crossSite.message, /same site/);
 
+    // Pool vdevs and RAID layouts.
+    const mediaPool = await admin.cmd('pool.create', {
+      owner_device_id: serverDev.id,
+      name: 'media',
+      kind: 'zfs',
+      usable_capacity_gb: 0,
+      health: 'healthy',
+      vdevs: [
+        { name: 'mirror-0', layout: 'mirror' },
+        { name: 'raidz2-0', layout: 'raidz2' }
+      ]
+    });
+    ws2 = await admin.exportData();
+    const mediaVdevs = ws2.pool_vdevs.filter((v) => v.pool_id === mediaPool.id);
+    assert.equal(mediaVdevs.length, 2);
+    const mirrorVdev = mediaVdevs.find((v) => v.name === 'mirror-0');
+    const raidzVdev = mediaVdevs.find((v) => v.name === 'raidz2-0');
+    assert.equal(mirrorVdev.layout, 'mirror');
+    assert.equal(raidzVdev.layout, 'raidz2');
+    for (let i = 0; i < 6; i++) {
+      await admin.cmd('drive.create', {
+        bay_id: bayIds[i + 2],
+        pool_id: mediaPool.id,
+        vdev_id: i < 2 ? mirrorVdev.id : raidzVdev.id,
+        label: `md-${i + 1}`,
+        serial: `MD-00${i + 1}`,
+        capacity_gb: 4000,
+        media: 'ssd'
+      });
+    }
+    ws2 = await admin.exportData();
+    assert.equal(ws2.drives.filter((d) => d.vdev_id === mirrorVdev.id).length, 2);
+    assert.equal(ws2.drives.filter((d) => d.vdev_id === raidzVdev.id).length, 4);
+    const wrongVdev = await admin.cmdFail(
+      'drive.update',
+      { ...reinstallPayload, vdev_id: mirrorVdev.id },
+      400
+    );
+    assert.match(wrongVdev.message, /Vdev does not belong/);
+    const removeUsedVdev = await admin.cmdFail(
+      'pool.update',
+      {
+        id: mediaPool.id,
+        name: 'media',
+        kind: 'zfs',
+        usable_capacity_gb: 0,
+        health: 'healthy',
+        notes: '',
+        vdevs: [{ id: raidzVdev.id, name: 'raidz2-0', layout: 'raidz2' }]
+      },
+      400
+    );
+    assert.match(removeUsedVdev.message, /Move drives out/);
+    await admin.cmdFail(
+      'pool.update',
+      {
+        id: mediaPool.id,
+        name: 'media',
+        kind: 'zfs',
+        usable_capacity_gb: 0,
+        health: 'healthy',
+        notes: '',
+        vdevs: [{ id: mirrorVdev.id, name: 'mirror-0', layout: 'raidz9' }]
+      },
+      400
+    );
+    const mediaStoragePage = await admin.page('/storage');
+    assert.equal(mediaStoragePage.status, 200);
+    assert.ok(mediaStoragePage.body.includes('12 TB'));
+    assert.ok(mediaStoragePage.body.includes('24 TB'));
+    assert.ok(mediaStoragePage.body.includes('raidz2-0'));
+
     // Templates.
     const devTpl = await admin.cmd('template.create', { kind: 'device', source_id: serverDev.id });
     const clone = await admin.cmd('template.instantiate', { id: devTpl.id, site_id: homeSite.id, name: 'server-clone' });
@@ -694,6 +766,18 @@ async function main() {
     assert.equal(clonedPool.owner_device_id, clone2.id);
     assert.equal(clonedPool.usable_capacity_gb, 0);
     assert.equal(clonedPool.health, 'unknown');
+    assert.equal(ws2.pool_vdevs.filter((v) => v.pool_id === clonedPool.id).length, 1);
+    const mediaTpl = await admin.cmd('template.create', { kind: 'pool', source_id: mediaPool.id });
+    const mediaClone = await admin.cmd('template.instantiate', {
+      id: mediaTpl.id,
+      owner_device_id: clone2.id,
+      name: 'media-clone'
+    });
+    ws2 = await admin.exportData();
+    const mediaCloneVdevs = ws2.pool_vdevs.filter((v) => v.pool_id === mediaClone.id);
+    assert.equal(mediaCloneVdevs.length, 2);
+    assert.ok(mediaCloneVdevs.some((v) => v.layout === 'mirror'));
+    assert.ok(mediaCloneVdevs.some((v) => v.layout === 'raidz2'));
 
     // Public sharing (read-only, scoped, redacted).
     const shareRack = await admin.cmd('share.create', { resource_type: 'rack', resource_id: rackMain.id });
@@ -771,7 +855,7 @@ async function main() {
     // Backup export/import round-trip after sharing.
     const backup = await admin.exportData();
     assert.equal(backup.format, 'raktrak-backup');
-    assert.equal(backup.version, 1);
+    assert.equal(backup.version, 2);
     const before = {
       sites: backup.sites.length,
       racks: backup.racks.length,
@@ -780,6 +864,7 @@ async function main() {
       connections: backup.connections.length,
       drives: backup.drives.length,
       pools: backup.pools.length,
+      pool_vdevs: backup.pool_vdevs.length,
       templates: backup.templates.length
     };
     await admin.cmd('site.create', { name: 'Temp to be replaced' });
@@ -791,6 +876,8 @@ async function main() {
     assert.ok(restoredDrive);
     assert.ok(restoredDrive.bay_id != null);
     assert.ok(restoredDrive.pool_id != null);
+    assert.ok(restoredDrive.vdev_id != null);
+    assert.equal(restored.pool_vdevs.find((v) => v.id === restoredDrive.vdev_id).pool_id, restoredDrive.pool_id);
     assert.ok(restored.interfaces.some((i) => i.address === '10.9.9.1/24'));
     const restoredPatch = restored.devices.find((d) => d.name === 'patch-1');
     const restoredPatchIfaces = restored.interfaces.filter((i) => i.device_id === restoredPatch.id);

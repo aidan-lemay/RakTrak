@@ -213,17 +213,22 @@ export function loadSample(userId: number): { siteId: number; rackId: number } {
     const poolId = run(
       `INSERT INTO pools(user_id, owner_device_id, name, kind, usable_capacity_gb, health, notes)
        VALUES(?, ?, ?, ?, ?, ?, ?)`,
-      [userId, nasId, 'tank', 'zfs', 36000, 'healthy', 'Sample ZFS mirror-ish pool (usable is manual).']
+      [userId, nasId, 'tank', 'zfs', 0, 'healthy', 'Sample ZFS raidz2 pool: auto capacity from 4 × 16 TB drives.']
+    ).id;
+    const vdevId = run(
+      "INSERT INTO pool_vdevs(pool_id, name, layout, sort_order) VALUES(?, 'raidz2-0', 'raidz2', 1)",
+      [poolId]
     ).id;
 
     for (let i = 0; i < 4; i++) {
       run(
-        `INSERT INTO drives(user_id, bay_id, pool_id, label, make, model, serial, capacity_gb, media, interface,
-         form_factor, status, filesystem, role, notes) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO drives(user_id, bay_id, pool_id, vdev_id, label, make, model, serial, capacity_gb, media, interface,
+         form_factor, status, filesystem, role, notes) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           userId,
           bayIds[i],
           poolId,
+          vdevId,
           `tank-${i + 1}`,
           'Seagate',
           'Exos X16',

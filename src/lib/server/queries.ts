@@ -8,6 +8,7 @@ import type {
   Drive,
   NetInterface,
   Pool,
+  PoolVdev,
   Rack,
   Share,
   Site,
@@ -53,6 +54,11 @@ export function getWorkspace(userId: number): Workspace {
     [userId]
   );
   const pools = all<Pool>('SELECT * FROM pools WHERE user_id = ? ORDER BY id', [userId]);
+  const poolVdevs = all<PoolVdev>(
+    `SELECT v.* FROM pool_vdevs v JOIN pools p ON p.id = v.pool_id
+     WHERE p.user_id = ? ORDER BY v.pool_id, v.sort_order, v.id`,
+    [userId]
+  );
   const drives = all<Drive>('SELECT * FROM drives WHERE user_id = ? ORDER BY id', [userId]);
   const templates = all<Template & { payload: string }>(
     'SELECT * FROM templates WHERE user_id = ? ORDER BY kind, name COLLATE NOCASE, id',
@@ -70,6 +76,7 @@ export function getWorkspace(userId: number): Workspace {
     bays,
     drives,
     pools,
+    pool_vdevs: poolVdevs,
     templates,
     shares,
     allow_signup: allowSignup()

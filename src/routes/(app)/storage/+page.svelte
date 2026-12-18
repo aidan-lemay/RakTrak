@@ -4,6 +4,7 @@
   import DriveEditor from '$lib/components/DriveEditor.svelte';
   import PoolEditor from '$lib/components/PoolEditor.svelte';
   import { driveState, formatGb, poolHealthBadge } from '$lib/format';
+  import { calculatePoolCapacity, POOL_LAYOUT_INFO } from '$lib/storage';
 
   let { data } = $props();
   const ws = $derived(data.workspace);
@@ -288,7 +289,7 @@
         {#each ws.pools as p (p.id)}
           {@const owner = deviceById.get(p.owner_device_id)}
           {@const members = ws.drives.filter((d) => d.pool_id === p.id)}
-          {@const memberRaw = members.reduce((sum, d) => sum + Number(d.capacity_gb || 0), 0)}
+          {@const cap = calculatePoolCapacity(p, ws.pool_vdevs, ws.drives)}
           <div class="pool-card">
             <div class="row between">
               <div class="stack-sm">
@@ -300,22 +301,41 @@
               </span>
             </div>
             <div class="row pool-numbers">
-              <span><span class="stat-inline">{formatGb(p.usable_capacity_gb)}</span> <span class="small muted">usable</span></span>
-              <span><span class="stat-inline">{formatGb(memberRaw)}</span> <span class="small muted">raw members</span></span>
+              <span>
+                <span class="stat-inline">{formatGb(cap.effective_usable_gb)}</span>
+                <span class="small muted">usable {cap.manual_override ? '(manual)' : '(auto)'}</span>
+              </span>
+              <span><span class="stat-inline">{formatGb(cap.raw_gb)}</span> <span class="small muted">raw members</span></span>
             </div>
+            {#if !cap.manual_override && cap.auto_usable_gb == null && members.length > 0}
+              <span class="small muted">Choose a vdev layout to estimate usable capacity.</span>
+            {/if}
             {#if p.notes}<p class="small muted">{p.notes}</p>{/if}
-            <div class="members">
-              {#if members.length === 0}<div class="small muted">No drives assigned yet.</div>{/if}
-              {#each members as m (m.id)}
-                {@const info = bayInfo(m.bay_id)}
+            {#if cap.vdevs.length === 0}
+              <div class="small muted">No vdevs defined.</div>
+            {/if}
+            {#each cap.vdevs as vr (vr.vdev.id)}
+              {@const vMembers = members.filter((m) => m.vdev_id === vr.vdev.id)}
+              <div class="vdev-block">
                 <div class="member-row">
-                  <span class="mono">{info?.bay.label || driveState(m).label}</span>
-                  <span>{m.label || m.model || 'Drive'}</span>
-                  <span class="muted">{formatGb(m.capacity_gb)}</span>
-                  {#if !m.bay_id}<span class="badge err">missing</span>{/if}
+                  <span class="mono">{vr.vdev.name}</span>
+                  <span class="badge">{POOL_LAYOUT_INFO[vr.vdev.layout]?.label || vr.vdev.layout}</span>
+                  <span class="muted">{vr.drive_count} drives{vr.usable_gb != null ? ` · ${formatGb(vr.usable_gb)} usable` : ''}</span>
                 </div>
-              {/each}
-            </div>
+                {#if vMembers.length === 0}
+                  <div class="small muted">No drives assigned yet.</div>
+                {/if}
+                {#each vMembers as m (m.id)}
+                  {@const info = bayInfo(m.bay_id)}
+                  <div class="member-row">
+                    <span class="mono">{info?.bay.label || driveState(m).label}</span>
+                    <span>{m.label || m.model || 'Drive'}</span>
+                    <span class="muted">{formatGb(m.capacity_gb)}</span>
+                    {#if !m.bay_id}<span class="badge err">missing</span>{/if}
+                  </div>
+                {/each}
+              </div>
+            {/each}
             <div class="row edit-only">
               <button class="btn ghost sm" onclick={() => openPoolModal(p)} disabled={busy}>Edit pool</button>
               <button class="btn ghost sm" onclick={() => savePoolTemplate(p)} disabled={busy}>Save as template</button>
@@ -410,6 +430,14 @@
   }
 
   .members {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding-top: 6px;
+    border-top: 1px solid var(--border);
+  }
+
+  .vdev-block {
     display: flex;
     flex-direction: column;
     gap: 3px;

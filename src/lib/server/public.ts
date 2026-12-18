@@ -7,6 +7,7 @@ import type {
   Drive,
   NetInterface,
   Pool,
+  PoolVdev,
   Rack,
   Site,
   Template
@@ -166,6 +167,9 @@ export function getPublicShare(token: string): Record<string, unknown> | null {
       )
     : [];
   const poolIds = pools.map((p) => p.id);
+  const poolVdevs: PoolVdev[] = poolIds.length
+    ? all<PoolVdev>(`SELECT * FROM pool_vdevs WHERE pool_id IN (${inList(poolIds)}) ORDER BY sort_order, id`, poolIds)
+    : [];
 
   const driveRows: Drive[] = [];
   if (bayIds.length) {
@@ -244,6 +248,7 @@ export function getPublicShare(token: string): Record<string, unknown> | null {
     bay_sections: baySections as unknown as Row[],
     bays: bays as unknown as Row[],
     drives: clean(drives as unknown as Row[], showNotes, showSerials),
-    pools: clean(pools as unknown as Row[], showNotes, showSerials)
+    pools: clean(pools as unknown as Row[], showNotes, showSerials),
+    pool_vdevs: poolVdevs as unknown as Row[]
   };
 }

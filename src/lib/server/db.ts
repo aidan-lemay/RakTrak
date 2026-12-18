@@ -218,6 +218,39 @@ const MIGRATIONS: Migration[] = [
         db.exec('ALTER TABLE interfaces ADD COLUMN pair_id INTEGER REFERENCES interfaces(id) ON DELETE SET NULL');
       }
     }
+  },
+  {
+    version: 3,
+    name: 'pool vdevs and RAID layouts',
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS pool_vdevs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          pool_id INTEGER NOT NULL REFERENCES pools(id) ON DELETE CASCADE,
+          name TEXT NOT NULL DEFAULT 'vdev-1',
+          layout TEXT NOT NULL DEFAULT 'other',
+          sort_order INTEGER NOT NULL DEFAULT 0
+        );
+      `);
+      if (!columnExists(db, 'drives', 'vdev_id')) {
+        db.exec('ALTER TABLE drives ADD COLUMN vdev_id INTEGER REFERENCES pool_vdevs(id) ON DELETE SET NULL');
+      }
+      const pools = db.prepare('SELECT id FROM pools ORDER BY id').all() as { id: number }[];
+      for (const pool of pools) {
+        const existing = db
+          .prepare('SELECT id FROM pool_vdevs WHERE pool_id = ? ORDER BY sort_order, id LIMIT 1')
+          .get(pool.id) as { id: number } | undefined;
+        let vdevId = existing?.id;
+        if (vdevId == null) {
+          const res = db
+            .prepare("INSERT INTO pool_vdevs(pool_id, name, layout, sort_order) VALUES(?, 'vdev-1', 'other', 1)")
+            .run(pool.id);
+          vdevId = Number(res.lastInsertRowid);
+        }
+        db.prepare('UPDATE drives SET vdev_id = ? WHERE pool_id = ? AND vdev_id IS NULL').run(vdevId, pool.id);
+      }
+      db.exec('CREATE INDEX IF NOT EXISTS idx_pool_vdevs_pool ON pool_vdevs(pool_id)');
+    }
   }
 ];
 

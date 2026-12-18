@@ -6,11 +6,13 @@ import {
   LINK_KINDS,
   MOUNT_FACES,
   POOL_KINDS,
+  POOL_LAYOUTS,
   type Bay,
   type BaySection,
   type Device,
   type NetInterface,
   type Pool,
+  type PoolVdev,
   type Rack,
   type Template
 } from '$lib/types';
@@ -225,7 +227,16 @@ export function captureTemplate(
   if (kind === 'pool') {
     const pool = get<Pool>('SELECT * FROM pools WHERE id = ? AND user_id = ?', [sourceId, userId]);
     if (!pool) throw new CommandError('Pool not found', 404);
-    return { kind, name: pool.name, payload: { kind: pool.kind, notes: pool.notes } };
+    const vdevs = all<PoolVdev>('SELECT * FROM pool_vdevs WHERE pool_id = ? ORDER BY sort_order, id', [pool.id]);
+    return {
+      kind,
+      name: pool.name,
+      payload: {
+        kind: pool.kind,
+        notes: pool.notes,
+        vdevs: vdevs.map((v) => ({ name: v.name, layout: v.layout }))
+      }
+    };
   }
   throw new CommandError('Invalid template kind');
 }
@@ -431,17 +442,36 @@ export function instantiateTemplate(
 
   if (template.kind === 'pool') {
     const ownerId = ownedDeviceId(userId, target.owner_device_id, 'owner device');
-    const id = run(
-      `INSERT INTO pools(user_id, owner_device_id, name, kind, usable_capacity_gb, health, notes)
-       VALUES(?, ?, ?, ?, 0, 'unknown', ?)`,
-      [
-        userId,
-        ownerId,
-        nameOverride || template.name,
-        pick(payload.kind, POOL_KINDS, 'zfs'),
-        text(payload.notes, '', 5000)
-      ]
-    ).id;
+    const rawVdevs = arr(payload.vdevs);
+    const vdevs = (rawVdevs.length ? rawVdevs : [{ name: 'vdev-1', layout: 'other' }]).map((raw, idx) => {
+      const r = rec(raw);
+      return {
+        name: text(r.name, `vdev-${idx + 1}`, 80),
+        layout: pick(r.layout, POOL_LAYOUTS, 'other')
+      };
+    });
+    const id = tx(() => {
+      const poolId = run(
+        `INSERT INTO pools(user_id, owner_device_id, name, kind, usable_capacity_gb, health, notes)
+         VALUES(?, ?, ?, ?, 0, 'unknown', ?)`,
+        [
+          userId,
+          ownerId,
+          nameOverride || template.name,
+          pick(payload.kind, POOL_KINDS, 'zfs'),
+          text(payload.notes, '', 5000)
+        ]
+      ).id;
+      vdevs.forEach((v, i) => {
+        run('INSERT INTO pool_vdevs(pool_id, name, layout, sort_order) VALUES(?, ?, ?, ?)', [
+          poolId,
+          v.name,
+          v.layout,
+          i + 1
+        ]);
+      });
+      return poolId;
+    });
     return { id, kind: 'pool' };
   }
 

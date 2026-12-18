@@ -28,6 +28,7 @@ import {
   MOUNT_FACES,
   POOL_HEALTH,
   POOL_KINDS,
+  POOL_LAYOUTS,
   SITE_KINDS,
   type Bay,
   type BaySection,
@@ -36,6 +37,7 @@ import {
   type Drive,
   type NetInterface,
   type Pool,
+  type PoolVdev,
   type Rack,
   type Share,
   type Site,
@@ -295,6 +297,54 @@ function deviceSite(userId: number, deviceId: number): number {
   return row.site_id;
 }
 
+function readVdevInputs(raw: unknown): { id: number | null; name: string; layout: string }[] {
+  if (raw == null) return [{ id: null, name: 'vdev-1', layout: 'other' }];
+  if (!Array.isArray(raw)) throw new CommandError('Vdevs must be a list');
+  if (raw.length === 0) throw new CommandError('A pool needs at least one vdev');
+  const seenIds = new Set<number>();
+  return raw.map((item, idx) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new CommandError('Invalid vdev entry');
+    }
+    const r = item as Record<string, unknown>;
+    const id = asOptionalInt(r.id, 'vdev id');
+    if (id != null) {
+      if (seenIds.has(id)) throw new CommandError('Duplicate vdev');
+      seenIds.add(id);
+    }
+    let rawName = typeof r.name === 'string' ? r.name.trim().slice(0, 80) : '';
+    if (!rawName) rawName = `vdev-${idx + 1}`;
+    return {
+      id,
+      name: rawName,
+      layout: asEnum(r.layout ?? 'other', 'vdev layout', POOL_LAYOUTS)
+    };
+  });
+}
+
+function resolveVdevId(
+  poolId: number | null,
+  rawValue: unknown,
+  existing: Drive | null
+): number | null {
+  if (poolId == null) return null;
+  let vdevId = asOptionalInt(rawValue, 'vdev');
+  if (vdevId == null && existing && existing.pool_id === poolId && existing.vdev_id != null) {
+    vdevId = existing.vdev_id;
+  }
+  if (vdevId == null) {
+    const first = get<{ id: number }>(
+      'SELECT id FROM pool_vdevs WHERE pool_id = ? ORDER BY sort_order, id LIMIT 1',
+      [poolId]
+    );
+    if (!first) throw new CommandError('Pool has no vdevs');
+    vdevId = first.id;
+  }
+  const vdev = get<{ id: number }>('SELECT id FROM pool_vdevs WHERE id = ? AND pool_id = ?', [vdevId, poolId]);
+  if (!vdev) throw new CommandError('Vdev does not belong to this pool');
+  return vdevId;
+}
+
 function readDriveInput(
   userId: number,
   payload: Record<string, unknown>,
@@ -302,6 +352,7 @@ function readDriveInput(
 ): {
   bay_id: number | null;
   pool_id: number | null;
+  vdev_id: number | null;
   label: string;
   make: string;
   model: string;
@@ -317,6 +368,7 @@ function readDriveInput(
 } {
   const bayId = asOptionalInt(payload.bay_id, 'bay');
   const poolId = asOptionalInt(payload.pool_id, 'pool');
+  const vdevId = resolveVdevId(poolId, payload.vdev_id, existing);
   let baySite: number | null = null;
   if (bayId != null) baySite = bayLocation(userId, bayId).site_id;
   let poolSite: number | null = null;
@@ -346,6 +398,7 @@ function readDriveInput(
   return {
     bay_id: bayId,
     pool_id: poolId,
+    vdev_id: vdevId,
     label: asStr(payload.label ?? '', 'label', 120),
     make: asStr(payload.make ?? '', 'make', 120),
     model: asStr(payload.model ?? '', 'model', 120),
@@ -997,11 +1050,23 @@ export function dispatch(
       const usable = asInt(payload.usable_capacity_gb ?? 0, 'usable capacity', 0, 10_000_000);
       const health = asEnum(payload.health ?? 'healthy', 'health', POOL_HEALTH);
       const notes = asStr(payload.notes ?? '', 'notes', 5000);
-      const id = run(
-        `INSERT INTO pools(user_id, owner_device_id, name, kind, usable_capacity_gb, health, notes)
-         VALUES(?, ?, ?, ?, ?, ?, ?)`,
-        [user.id, ownerDeviceId, name, kind, usable, health, notes]
-      ).id;
+      const vdevs = readVdevInputs(payload.vdevs);
+      const id = tx(() => {
+        const poolId = run(
+          `INSERT INTO pools(user_id, owner_device_id, name, kind, usable_capacity_gb, health, notes)
+           VALUES(?, ?, ?, ?, ?, ?, ?)`,
+          [user.id, ownerDeviceId, name, kind, usable, health, notes]
+        ).id;
+        vdevs.forEach((v, i) => {
+          run('INSERT INTO pool_vdevs(pool_id, name, layout, sort_order) VALUES(?, ?, ?, ?)', [
+            poolId,
+            v.name,
+            v.layout,
+            i + 1
+          ]);
+        });
+        return poolId;
+      });
       return { data: { id } };
     }
     case 'pool.update': {
@@ -1013,10 +1078,48 @@ export function dispatch(
       const usable = asInt(payload.usable_capacity_gb ?? 0, 'usable capacity', 0, 10_000_000);
       const health = asEnum(payload.health ?? pool.health, 'health', POOL_HEALTH);
       const notes = asStr(payload.notes ?? '', 'notes', 5000);
-      run(
-        'UPDATE pools SET name = ?, kind = ?, usable_capacity_gb = ?, health = ?, notes = ? WHERE id = ? AND user_id = ?',
-        [name, kind, usable, health, notes, id, user.id]
-      );
+      const vdevInputs = payload.vdevs === undefined ? null : readVdevInputs(payload.vdevs);
+      tx(() => {
+        run(
+          'UPDATE pools SET name = ?, kind = ?, usable_capacity_gb = ?, health = ?, notes = ? WHERE id = ? AND user_id = ?',
+          [name, kind, usable, health, notes, id, user.id]
+        );
+        if (vdevInputs) {
+          const existing = all<PoolVdev>('SELECT * FROM pool_vdevs WHERE pool_id = ? ORDER BY sort_order, id', [id]);
+          const existingIds = new Set(existing.map((v) => v.id));
+          for (const v of vdevInputs) {
+            if (v.id != null && !existingIds.has(v.id)) throw new CommandError('Vdev not found on this pool');
+          }
+          const keepIds = new Set(vdevInputs.filter((v) => v.id != null).map((v) => v.id as number));
+          for (const old of existing) {
+            if (!keepIds.has(old.id)) {
+              const used = get<{ n: number }>('SELECT COUNT(*) AS n FROM drives WHERE vdev_id = ?', [old.id])?.n ?? 0;
+              if (used > 0) {
+                throw new CommandError(`Move drives out of vdev "${old.name}" before removing it`);
+              }
+              run('DELETE FROM pool_vdevs WHERE id = ? AND pool_id = ?', [old.id, id]);
+            }
+          }
+          vdevInputs.forEach((v, i) => {
+            if (v.id != null) {
+              run('UPDATE pool_vdevs SET name = ?, layout = ?, sort_order = ? WHERE id = ? AND pool_id = ?', [
+                v.name,
+                v.layout,
+                i + 1,
+                v.id,
+                id
+              ]);
+            } else {
+              run('INSERT INTO pool_vdevs(pool_id, name, layout, sort_order) VALUES(?, ?, ?, ?)', [
+                id,
+                v.name,
+                v.layout,
+                i + 1
+              ]);
+            }
+          });
+        }
+      });
       return { data: { id } };
     }
     case 'pool.delete': {
@@ -1024,7 +1127,7 @@ export function dispatch(
       const id = asInt(payload.id, 'pool id');
       ownedPool(user.id, id);
       tx(() => {
-        run('UPDATE drives SET pool_id = NULL WHERE pool_id = ? AND user_id = ?', [id, user.id]);
+        run('UPDATE drives SET pool_id = NULL, vdev_id = NULL WHERE pool_id = ? AND user_id = ?', [id, user.id]);
         run('DELETE FROM pools WHERE id = ? AND user_id = ?', [id, user.id]);
       });
       return { data: { id } };
@@ -1033,13 +1136,14 @@ export function dispatch(
       const user = requireUser(ctx);
       const input = readDriveInput(user.id, payload, null);
       const id = run(
-        `INSERT INTO drives(user_id, bay_id, pool_id, label, make, model, serial, capacity_gb, media, interface,
+        `INSERT INTO drives(user_id, bay_id, pool_id, vdev_id, label, make, model, serial, capacity_gb, media, interface,
          form_factor, status, filesystem, role, notes)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           user.id,
           input.bay_id,
           input.pool_id,
+          input.vdev_id,
           input.label,
           input.make,
           input.model,
@@ -1062,12 +1166,13 @@ export function dispatch(
       const existing = ownedDrive(user.id, id);
       const input = readDriveInput(user.id, payload, existing);
       run(
-        `UPDATE drives SET bay_id = ?, pool_id = ?, label = ?, make = ?, model = ?, serial = ?, capacity_gb = ?,
+        `UPDATE drives SET bay_id = ?, pool_id = ?, vdev_id = ?, label = ?, make = ?, model = ?, serial = ?, capacity_gb = ?,
          media = ?, interface = ?, form_factor = ?, status = ?, filesystem = ?, role = ?, notes = ?
          WHERE id = ? AND user_id = ?`,
         [
           input.bay_id,
           input.pool_id,
+          input.vdev_id,
           input.label,
           input.make,
           input.model,

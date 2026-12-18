@@ -93,11 +93,20 @@ export interface Bay {
   form_factor: string;
 }
 
+export interface PoolVdev {
+  id: number;
+  pool_id: number;
+  name: string;
+  layout: string;
+  sort_order: number;
+}
+
 export interface Drive {
   id: number;
   user_id: number;
   bay_id: number | null;
   pool_id: number | null;
+  vdev_id: number | null;
   label: string;
   make: string;
   model: string;
@@ -160,6 +169,7 @@ export interface Workspace {
   bays: Bay[];
   drives: Drive[];
   pools: Pool[];
+  pool_vdevs: PoolVdev[];
   templates: Template[];
   shares: Share[];
   allow_signup: boolean;
@@ -227,6 +237,32 @@ export const DRIVE_MEDIA = ['hdd', 'ssd', 'nvme', 'other'] as const;
 export const DRIVE_STATUSES = ['healthy', 'degraded', 'failed', 'spare', 'unknown'] as const;
 export const POOL_KINDS = ['zfs', 'mdadm', 'btrfs', 'unraid', 'hardware raid', 'single', 'other'] as const;
 export const POOL_HEALTH = ['healthy', 'degraded', 'faulted', 'unknown'] as const;
+export const POOL_LAYOUTS = [
+  'single',
+  'stripe',
+  'mirror',
+  'raidz1',
+  'raidz2',
+  'raidz3',
+  'raid5',
+  'raid6',
+  'raid10',
+  'jbod',
+  'other'
+] as const;
+export const POOL_LAYOUT_MIN_DRIVES: Record<string, number> = {
+  single: 1,
+  stripe: 2,
+  mirror: 2,
+  raidz1: 3,
+  raidz2: 4,
+  raidz3: 5,
+  raid5: 3,
+  raid6: 4,
+  raid10: 4,
+  jbod: 1,
+  other: 0
+};
 export const BAY_TEMPLATES = [
   { key: '4x35', label: '4 × 3.5"', name: '3.5" bays', face: 'front', columns: 4, count: 4, prefix: 'Bay ', form_factor: '3.5"' },
   { key: '8x35', label: '8 × 3.5"', name: '3.5" bays', face: 'front', columns: 4, count: 8, prefix: 'Bay ', form_factor: '3.5"' },

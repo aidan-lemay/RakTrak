@@ -1,11 +1,13 @@
 <script>
   import { command } from '$lib/api';
   import { DRIVE_MEDIA, DRIVE_STATUSES } from '$lib/types';
+  import { POOL_LAYOUT_INFO } from '$lib/storage';
 
   let { ws, drive = null, bayId = null, onclose = () => {}, onnotify = () => {} } = $props();
 
   let bay_id = $state(drive?.bay_id ?? bayId ?? 0);
   let pool_id = $state(drive?.pool_id ?? 0);
+  let vdev_id = $state(drive?.vdev_id ?? 0);
   let label = $state(drive?.label ?? '');
   let make = $state(drive?.make ?? '');
   let model = $state(drive?.model ?? '');
@@ -43,6 +45,23 @@
       label: `${p.name} (${deviceById.get(p.owner_device_id)?.name || 'device'})`
     }))
   );
+  let poolVdevs = $derived(
+    pool_id
+      ? ws.pool_vdevs
+          .filter((v) => v.pool_id === Number(pool_id))
+          .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id)
+      : []
+  );
+
+  $effect(() => {
+    if (!pool_id) {
+      vdev_id = 0;
+      return;
+    }
+    if (!poolVdevs.some((v) => v.id === Number(vdev_id))) {
+      vdev_id = poolVdevs[0]?.id ?? 0;
+    }
+  });
 
   let isMissing = $derived(drive != null && drive.bay_id == null && drive.pool_id != null);
 
@@ -54,6 +73,7 @@
       const payload = {
         bay_id: bay_id ? Number(bay_id) : null,
         pool_id: pool_id ? Number(pool_id) : null,
+        vdev_id: pool_id && vdev_id ? Number(vdev_id) : null,
         label,
         make,
         model,
@@ -135,6 +155,19 @@
       </select>
     </label>
   </div>
+  {#if pool_id}
+    <label class="field">
+      <span>Vdev / array</span>
+      <select class="input" bind:value={vdev_id} disabled={busy || poolVdevs.length === 0}>
+        {#each poolVdevs as v (v.id)}
+          <option value={v.id}>{v.name} ({POOL_LAYOUT_INFO[v.layout]?.label || v.layout})</option>
+        {/each}
+      </select>
+    </label>
+    {#if poolVdevs.length > 1}
+      <span class="small muted">Pick which array this drive belongs to in the pool.</span>
+    {/if}
+  {/if}
   <div class="grid-2">
     <label class="field">
       <span>Label / name</span>
