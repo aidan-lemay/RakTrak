@@ -202,6 +202,38 @@ declare global {
   var __raktrak_bootstrapped: boolean | undefined;
 }
 
+export interface Migration {
+  version: number;
+  name: string;
+  up: (db: DatabaseSync) => void;
+}
+
+/** Apply additive schema changes; SCHEMA above is the baseline (version 1). */
+const MIGRATIONS: Migration[] = [];
+
+function columnExists(db: DatabaseSync, table: string, column: string): boolean {
+  const rows = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+  return rows.some((r) => r.name === column);
+}
+
+function runMigrations(db: DatabaseSync): void {
+  db.exec(SCHEMA);
+  const current = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+  if (current < 1) db.exec('PRAGMA user_version = 1');
+  for (const migration of MIGRATIONS) {
+    if (migration.version <= Math.max(1, current)) continue;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      migration.up(db);
+      db.exec(`PRAGMA user_version = ${migration.version}`);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+}
+
 export function getDb(): DatabaseSync {
   if (!globalThis.__raktrak_db) {
     const dir = process.env.DATA_DIR || './data';
@@ -209,7 +241,7 @@ export function getDb(): DatabaseSync {
     const db = new DatabaseSync(path.join(dir, 'raktrak.db'));
     db.exec('PRAGMA journal_mode = WAL;');
     db.exec('PRAGMA foreign_keys = ON;');
-    db.exec(SCHEMA);
+    runMigrations(db);
     globalThis.__raktrak_db = db;
   }
   return globalThis.__raktrak_db;
