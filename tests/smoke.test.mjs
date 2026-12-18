@@ -900,10 +900,15 @@ async function main() {
     assert.ok(pubTpl.body.includes('Main Rack'));
 
     // SSR pages render for all app routes.
-    for (const route of ['/racks', '/areas', '/connections', '/storage', '/templates', '/shares', '/settings']) {
+    for (const route of ['/', '/racks', '/areas', '/connections', '/storage', '/templates', '/shares', '/settings']) {
       const page = await admin.page(route);
       assert.equal(page.status, 200, `${route} returned ${page.status}`);
     }
+    const dashboardPage = await admin.page('/');
+    assert.ok(dashboardPage.body.includes('Dashboard'));
+    assert.ok(dashboardPage.body.includes('All devices'));
+    assert.ok(dashboardPage.body.includes('Main Rack'));
+    assert.ok(dashboardPage.body.includes('server-1'));
     const connectionsPage = await admin.page('/connections');
     assert.ok(connectionsPage.body.includes('server uplink'));
     assert.ok(connectionsPage.body.includes('extra-peer (Attic)'));

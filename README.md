@@ -6,6 +6,7 @@ Self-hosted homelab visualizer: rack elevations, physical ports and virtual inte
 
 ## Feature overview
 
+- **Dashboard** — landing page at `/` with an all-sites or per-site filter, summary counts (devices, patched physical ports, usable/raw storage, installed/missing/loose drives), a needs-attention list (degraded/faulted pools, missing or failed drives, public shares expiring within 7 days), per-site rack/area cards, and a searchable, filterable all-devices table. Device links open the existing Racks/Areas editor with the site, rack, and device preselected.
 - **Racks & devices** — multiple sites (home, off-site, cloud, colo), multiple racks per site, front/rear elevation, U1 at the bottom. Drag devices into a rack, between U positions, or out to the Unracked tray. Dropping onto occupied same-face space pushes conflicting devices down (cascade, atomic, ghost preview); front/rear conflicts are tracked separately. Unracked devices live in a tray grouped by area; they support ports, virtual interfaces, storage, and connections without needing a rack. Placing a device into a rack clears its area (unracking returns it to the rack's area). Blank faceplates/spacers occupy rack space with quick Add blank (no ports or bays).
 - **Areas** — per-site board of resizable boxes (Attic, Second floor, Office, etc.) holding unracked devices and racks. Drag devices and racks between boxes or into the Unassigned tray to reassign them. Devices auto-tile inside each box; boxes themselves are dragged/resized on the board. Read-only and stacked on mobile.
 - **Schematic faceplates** — switches render port grids, storage devices render bay grids, spacers render hatched blanks, and connected ports/bays are highlighted directly in the rack view.
@@ -295,7 +296,7 @@ For local dev, either set `ADMIN_EMAIL`/`ADMIN_PASSWORD` or read the setup token
 - `src/lib/storage.ts` — pool vdev/raid capacity estimates
 - `src/lib/components/RackViewer.svelte` — reusable read-only/drag-and-drop rack elevation
 - `src/lib/components/DeviceInspector.svelte` — Overview / Interfaces / Bays & disks tabs
-- `src/routes/(app)/*` — Racks, Areas, Connections, Storage, Templates, Shares, Settings
+- `src/routes/(app)/*` — Dashboard (`/`), Racks, Areas, Connections, Storage, Templates, Shares, Settings
 - `src/routes/s/[token]` — public read-only share page
 
 ## Scope notes (beta)

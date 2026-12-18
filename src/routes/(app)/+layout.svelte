@@ -6,6 +6,7 @@
   let { data, children } = $props();
 
   const nav = [
+    { href: '/', label: 'Dashboard' },
     { href: '/racks', label: 'Racks' },
     { href: '/areas', label: 'Areas' },
     { href: '/connections', label: 'Connections' },
@@ -30,7 +31,7 @@
 
 <div class="app-shell">
   <aside class="sidebar">
-    <a class="brand" href="/racks">
+    <a class="brand" href="/">
       <span class="brand-mark">RT</span>
       RakTrak
     </a>

@@ -1,4 +1,6 @@
 <script>
+  import { untrack } from 'svelte';
+  import { page } from '$app/state';
   import { command } from '$lib/api';
   import Modal from '$lib/components/Modal.svelte';
   import RackViewer from '$lib/components/RackViewer.svelte';
@@ -9,9 +11,25 @@
   let { data } = $props();
   const ws = $derived(data.workspace);
 
-  let siteId = $state(data.workspace.sites[0]?.id ?? null);
-  let rackId = $state(null);
-  let deviceId = $state(null);
+  const initial = untrack(() => {
+    const requestedSite = Number(page.url.searchParams.get('site'));
+    const requestedRack = Number(page.url.searchParams.get('rack'));
+    const requestedDevice = Number(page.url.searchParams.get('device'));
+    const device = data.workspace.devices.find((d) => d.id === requestedDevice) ?? null;
+    const siteId =
+      data.workspace.sites.find((s) => s.id === (device?.site_id ?? requestedSite))?.id ??
+      data.workspace.sites[0]?.id ??
+      null;
+    const rackId =
+      data.workspace.racks.find((r) => r.id === requestedRack && r.site_id === siteId)?.id ??
+      (device?.site_id === siteId ? device.rack_id : null) ??
+      null;
+    return { siteId, rackId, deviceId: device?.site_id === siteId ? device.id : null };
+  });
+
+  let siteId = $state(initial.siteId);
+  let rackId = $state(initial.rackId);
+  let deviceId = $state(initial.deviceId);
   let face = $state('front');
   let dragging = $state(null);
   let trayOver = $state(false);

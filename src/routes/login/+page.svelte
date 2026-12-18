@@ -14,7 +14,7 @@
     busy = true;
     try {
       await command('auth.login', { email, password }, { refresh: false });
-      await goto('/racks');
+      await goto('/');
     } catch (err) {
       error = err.message || 'Sign in failed';
     } finally {

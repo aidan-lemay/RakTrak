@@ -19,7 +19,7 @@
     busy = true;
     try {
       await command('setup.complete', { token, email, password }, { refresh: false });
-      await goto('/racks');
+      await goto('/');
     } catch (err) {
       error = err.message || 'Setup failed';
     } finally {

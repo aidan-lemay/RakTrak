@@ -19,7 +19,7 @@
     busy = true;
     try {
       await command('auth.signup', { email, password }, { refresh: false });
-      await goto('/racks');
+      await goto('/');
     } catch (err) {
       error = err.message || 'Sign up failed';
     } finally {
