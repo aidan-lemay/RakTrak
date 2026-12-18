@@ -1,0 +1,49 @@
+# Example: RakTrak behind nginx in the same Docker Compose project.
+#
+# 1. mkdir -p examples/nginx/certs
+# 2. Put fullchain.pem and privkey.pem in examples/nginx/certs
+# 3. Update server_name in default.conf and RAKTRAK_ORIGIN below (or export RAKTRAK_ORIGIN)
+# 4. docker compose -f examples/nginx/docker-compose.yml up -d --build
+
+services:
+  raktrak:
+    build: ../..
+    image: raktrak:beta
+    restart: unless-stopped
+    environment:
+      DATA_DIR: /data
+      PORT: "3000"
+      BODY_SIZE_LIMIT: 10M
+      ORIGIN: ${RAKTRAK_ORIGIN:-https://raktrak.example.com}
+      # Single nginx proxy in front of the app.
+      ADDRESS_HEADER: X-Forwarded-For
+      XFF_DEPTH: "1"
+      # Optional unattended first admin (otherwise use the setup token in logs):
+      # ADMIN_EMAIL: you@example.com
+      # ADMIN_PASSWORD: change-me-please
+    volumes:
+      - raktrak-data:/data
+    expose:
+      - "3000"
+    networks:
+      - web
+
+  nginx:
+    image: nginx:1.29-alpine
+    restart: unless-stopped
+    depends_on:
+      - raktrak
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./default.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./certs:/etc/nginx/certs:ro
+    networks:
+      - web
+
+volumes:
+  raktrak-data:
+
+networks:
+  web:

@@ -18,13 +18,152 @@ Self-hosted homelab visualizer: rack elevations, physical ports and virtual inte
 - **Mobile** — read-only viewer below 768px: rack elevations, device details, storage, connections, templates, and public pages stay viewable; editing affordances are hidden. Desktop-first editing.
 - **Demo data** — “Load sample homelab” in Settings adds a 12U rack, NAS pool, switch/router/patch cabling, and a cloud VPS joined by WireGuard.
 
-## Quick start (Docker)
+## Quick start (Docker Compose)
+
+Requires Docker Engine and **Docker Compose v2** (`docker compose`). The compose file uses the Compose Specification (no top-level `version:` key) and runs RakTrak as one container; SQLite lives in the `/data` volume, so there is no database container.
 
 ```bash
 docker compose up -d --build
+docker compose ps
 ```
 
-Open `http://localhost:3000`.
+Open `http://localhost:3000`. Data persists in the `raktrak-data` volume across restarts and rebuilds.
+
+```bash
+docker compose logs -f raktrak                       # logs + first-run setup token
+docker compose build raktrak && docker compose up -d # rebuild after pulling changes
+docker compose down                                  # stop (keeps the volume)
+docker compose down -v                               # stop and DELETE all data
+```
+
+### Add RakTrak to an existing Compose project
+
+Clone/copy this repo inside your Compose project (example path `./apps/raktrak`), then merge this service and volume into your existing Compose file. Do not duplicate the top-level `services:` or `volumes:` keys — add entries under them.
+
+```yaml
+services:
+  raktrak:
+    build: ./apps/raktrak        # path to this repo, relative to your Compose file
+    image: raktrak:beta
+    restart: unless-stopped
+    environment:
+      DATA_DIR: /data
+      PORT: "3000"
+      BODY_SIZE_LIMIT: 10M
+      # Set this to the URL users and share links use:
+      ORIGIN: https://raktrak.example.com
+      # Optional unattended first admin (otherwise use the setup token in logs):
+      # ADMIN_EMAIL: you@example.com
+      # ADMIN_PASSWORD: change-me-please
+    volumes:
+      - raktrak-data:/data
+    # Publish only when no reverse proxy fronts RakTrak:
+    ports:
+      - "3000:3000"
+    # Attach to your proxy network instead of publishing ports:
+    # networks:
+    #   - proxy
+
+volumes:
+  raktrak-data:
+```
+
+Notes for an existing project:
+
+- `build:` is relative to your existing Compose file, or use an absolute path / `image:` if you already built the image.
+- If your project already has a volume key named `raktrak-data` in use, pick a different key; Compose prefixes volume names with the project name.
+- To include it as a separate Compose file instead of copying the block, use `docker compose -f compose.yaml -f apps/raktrak/docker-compose.yml up -d --build` (both must declare the shared volume/network keys you want merged).
+- The service name `raktrak` is assumed by the `docker compose exec raktrak ...` and `logs raktrak` commands in this README; adjust if you rename it.
+- Always set `ORIGIN` to the external scheme + hostname (and port, if any). It drives secure-cookie detection and public share URLs behind a proxy.
+
+### Reverse proxy with nginx in the same Compose project
+
+RakTrak serves the complete app (UI, API, SSR, static assets) on port 3000, so nginx only needs to proxy all requests to `http://raktrak:3000`. Keep RakTrak off published ports and attach nginx to the same Compose network.
+
+A complete working example lives in [`examples/nginx/`](examples/nginx/): `docker-compose.yml` builds this repo and starts `nginx` alongside it using `default.conf`.
+
+```yaml
+services:
+  raktrak:
+    build: ./apps/raktrak
+    image: raktrak:beta
+    restart: unless-stopped
+    environment:
+      DATA_DIR: /data
+      PORT: "3000"
+      BODY_SIZE_LIMIT: 10M
+      ORIGIN: https://raktrak.example.com
+      # Single nginx proxy in front: makes login rate limiting see the real client IP.
+      ADDRESS_HEADER: X-Forwarded-For
+      XFF_DEPTH: "1"
+    volumes:
+      - raktrak-data:/data
+    expose:
+      - "3000"        # internal only; do not publish with ports:
+    networks:
+      - web
+
+  nginx:
+    image: nginx:1.29-alpine
+    restart: unless-stopped
+    depends_on:
+      - raktrak
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/conf.d/raktrak.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./nginx/certs:/etc/nginx/certs:ro   # fullchain.pem + privkey.pem
+    networks:
+      - web
+
+volumes:
+  raktrak-data:
+
+networks:
+  web:
+```
+
+`nginx/conf.d/raktrak.conf` (same config as `examples/nginx/default.conf`):
+
+```nginx
+server {
+    listen 80;
+    listen [::]:80;
+    server_name raktrak.example.com;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name raktrak.example.com;
+
+    ssl_certificate     /etc/nginx/certs/fullchain.pem;
+    ssl_certificate_key /etc/nginx/certs/privkey.pem;
+
+    # Matches BODY_SIZE_LIMIT=10M so JSON backup restores are not rejected.
+    client_max_body_size 10m;
+
+    location / {
+        proxy_pass http://raktrak:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_read_timeout 60s;
+    }
+}
+```
+
+- Put your certificate chain/key in `nginx/certs/fullchain.pem` and `nginx/certs/privkey.pem` (host paths are relative to your Compose file; the example mounts `./certs`).
+- `server_name` and `ORIGIN` must match your external URL. For plain-HTTP testing, remove the port-80 redirect and the TLS server, and serve `location /` on port 80 with `ORIGIN: http://localhost`.
+- `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` plus `ADDRESS_HEADER: X-Forwarded-For` and `XFF_DEPTH: "1"` is correct for one nginx proxy. Increase `XFF_DEPTH` if another trusted proxy sits in front of nginx.
+- If you already have an nginx/Traefik/Caddy container in your Compose project, reuse its network and proxy config instead of adding the second `nginx` service; point it at `raktrak:3000` and keep the same `ORIGIN` rule.
+- `http2 on;` requires nginx 1.25.1+ (the example uses `nginx:1.29-alpine`). On older nginx use `listen 443 ssl http2;`.
 
 ### First-run bootstrap
 
@@ -48,6 +187,7 @@ After setup, new accounts can sign up (admin can disable signups in Settings). E
 | `PORT` | `3000` | HTTP port (adapter-node) |
 | `DATA_DIR` | `./data` (container: `/data`) | SQLite database directory (`raktrak.db`) |
 | `ORIGIN` | inferred | Public origin when behind a reverse proxy (e.g. `https://raktrak.example.com`) |
+| `ADDRESS_HEADER` / `XFF_DEPTH` | unset / `1` | Optional client-IP source for login rate limiting behind a proxy (`X-Forwarded-For` + number of trusted proxies) |
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` | — | Optional first-run admin bootstrap (both required; password ≥ 8 chars) |
 
 Single container, no external services. Put it behind your reverse proxy for TLS; cookies switch to `Secure` on HTTPS requests.
@@ -60,6 +200,8 @@ Single container, no external services. Put it behind your reverse proxy for TLS
 
   ```bash
   docker compose exec raktrak node scripts/reset-password.mjs you@example.com newpassword
+  # existing Compose project using the example nginx setup:
+  docker compose -f examples/nginx/docker-compose.yml exec raktrak node scripts/reset-password.mjs you@example.com newpassword
   # or in a local checkout:
   npm run reset-password -- you@example.com newpassword
   ```

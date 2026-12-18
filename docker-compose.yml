@@ -1,3 +1,6 @@
+# Compose Specification file for Docker Compose v2 (`docker compose`).
+# Standalone variant; see README for adding RakTrak to an existing project
+# or fronting it with nginx in the same Compose project.
 services:
   raktrak:
     build: .
