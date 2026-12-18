@@ -706,6 +706,10 @@ table.table {
   max-width: 720px;
 }
 
+.modal.xl {
+  max-width: 1120px;
+}
+
 .modal-head {
   display: flex;
   align-items: center;

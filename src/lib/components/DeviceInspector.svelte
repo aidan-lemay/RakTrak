@@ -17,6 +17,21 @@
 
   let { device, ws, onnotify = () => {}, ondelete = () => {}, onselect = () => {} } = $props();
 
+  function fieldsOf(d) {
+    return {
+      name: d.name ?? '',
+      role: d.role ?? '',
+      category: d.category ?? '',
+      location: d.location ?? '',
+      make: d.make ?? '',
+      model: d.model ?? '',
+      u_height: Number(d.u_height) || 1,
+      mount_face: d.mount_face ?? 'both',
+      status: d.status ?? '',
+      notes: d.notes ?? ''
+    };
+  }
+
   let isSpacer = $derived(device.category === 'spacer');
   let isKvmDrawer = $derived(device.category === 'kvm drawer');
   let isIpKvm = $derived(device.category === 'ip-kvm');
@@ -30,10 +45,14 @@
         ])
   ]);
   let tab = $state('overview');
-  let draft = $state({});
+  let draft = $state(fieldsOf(device));
+  let baseline = $state(fieldsOf(device));
   let placeRackId = $state('');
   let placeU = $state(1);
   let busy = $state(false);
+  let isMaximized = $state(false);
+  let showClosePrompt = $state(false);
+  let lastDeviceSnap = '';
 
   let showBulk = $state(false);
   let bulk = $state({
@@ -67,21 +86,17 @@
   let configBusy = $state(false);
 
   $effect(() => {
-    draft = {
-      name: device.name,
-      role: device.role,
-      category: device.category,
-      location: device.location || '',
-      make: device.make,
-      model: device.model,
-      u_height: device.u_height,
-      mount_face: device.mount_face,
-      status: device.status,
-      notes: device.notes
-    };
+    const fields = fieldsOf(device);
+    const snap = JSON.stringify({ ...fields, rack_id: device.rack_id ?? null, u_start: device.u_start ?? null });
+    if (snap === lastDeviceSnap) return;
+    lastDeviceSnap = snap;
+    baseline = fields;
+    draft = { ...fields };
     placeRackId = device.rack_id ?? '';
     placeU = device.u_start ?? 1;
   });
+
+  let dirty = $derived(JSON.stringify(fieldsOf(draft)) !== JSON.stringify(fieldsOf(baseline)));
 
   let site = $derived(ws.sites.find((s) => s.id === device.site_id) || null);
   let siteRacks = $derived(ws.racks.filter((r) => r.site_id === device.site_id));
@@ -162,15 +177,18 @@
     try {
       await fn();
       if (okMessage) onnotify(okMessage);
+      return true;
     } catch (err) {
       onnotify(err.message || 'Something went wrong', 'error');
+      return false;
     } finally {
       busy = false;
     }
   }
 
-  function save() {
-    run(
+  async function save() {
+    if (busy) return false;
+    const ok = await run(
       () =>
         command('device.update', {
           id: device.id,
@@ -179,6 +197,34 @@
         }),
       'Device saved'
     );
+    if (ok) {
+      const saved = fieldsOf(draft);
+      baseline = saved;
+      draft = { ...saved };
+    }
+    return ok;
+  }
+
+  function requestClose() {
+    if (busy) return;
+    if (dirty) {
+      showClosePrompt = true;
+      return;
+    }
+    isMaximized = false;
+  }
+
+  function discardAndClose() {
+    draft = { ...baseline };
+    showClosePrompt = false;
+    isMaximized = false;
+  }
+
+  async function saveAndClose() {
+    const ok = await save();
+    if (!ok) return;
+    showClosePrompt = false;
+    isMaximized = false;
   }
 
   function place() {
@@ -483,20 +529,37 @@
   }
 </script>
 
-<div class="inspector card">
-  <div class="insp-header">
-    <div>
-      <div class="insp-title">{device.name}</div>
-      <div class="insp-sub">
-        {#if currentRack}
-          {currentRack.name} · U{device.u_start}–U{(device.u_start ?? 1) + device.u_height - 1}
-        {:else}
-          Unracked · {site?.name || 'Site'}{#if device.location} · {device.location}{/if}
-        {/if}
+{#snippet placementSub()}
+  {#if currentRack}
+    {currentRack.name} · U{device.u_start}–U{(device.u_start ?? 1) + device.u_height - 1}
+  {:else}
+    Unracked · {site?.name || 'Site'}{#if device.location}{' · '}{device.location}{/if}
+  {/if}
+{/snippet}
+
+{#snippet editorBody()}
+  {#if !isMaximized}
+    <div class="insp-header">
+      <div>
+        <div class="insp-title">{device.name}</div>
+        <div class="insp-sub">{@render placementSub()}</div>
+      </div>
+      <div class="row tight">
+        {#if !unplaced}<span class="badge">{device.u_height}U</span>{/if}
+        <button
+          class="btn ghost sm edit-only"
+          type="button"
+          onclick={() => (isMaximized = true)}
+          title="Open the editor in a large window"
+          aria-label="Maximize editor"
+        >
+          Maximize
+        </button>
       </div>
     </div>
-    {#if !unplaced}<span class="badge">{device.u_height}U</span>{/if}
-  </div>
+  {:else}
+    <div class="insp-sub insp-sub-max">{@render placementSub()}</div>
+  {/if}
 
   <div class="tabs">
     {#each tabs as t (t.key)}
@@ -574,7 +637,9 @@
         <p class="small muted">Blank faceplates occupy rack space only; they have no ports or bays.</p>
       {/if}
       <div class="row edit-only">
-        <button class="btn primary" onclick={save} disabled={busy}>Save changes</button>
+        {#if !isMaximized}
+          <button class="btn primary" onclick={save} disabled={busy}>Save changes</button>
+        {/if}
         <span class="spacer"></span>
         <button class="btn ghost sm" onclick={duplicate} disabled={busy}>Duplicate</button>
         <button class="btn ghost sm" onclick={saveDeviceTemplate} disabled={busy}>Save as template</button>
@@ -1001,7 +1066,45 @@
       {/if}
     </div>
   {/if}
-</div>
+  {#if isMaximized}
+    <div class="max-foot">
+      <div class="row tight">
+        <button class="btn ghost sm" type="button" onclick={requestClose} disabled={busy}>Cancel</button>
+        <button class="btn ghost sm" type="button" onclick={requestClose} disabled={busy}>Close</button>
+      </div>
+      <div class="row tight">
+        {#if dirty}<span class="small muted">Unsaved changes</span>{/if}
+        <button class="btn" type="button" onclick={save} disabled={busy || !dirty}>Save</button>
+        <button class="btn primary" type="button" onclick={saveAndClose} disabled={busy || !dirty}>
+          Save and close
+        </button>
+      </div>
+    </div>
+  {/if}
+{/snippet}
+
+{#if isMaximized}
+  <Modal title={device.name} xl onclose={requestClose}>
+    <div class="inspector inspector-modal">{@render editorBody()}</div>
+  </Modal>
+{:else}
+  <div class="inspector card">{@render editorBody()}</div>
+{/if}
+
+{#if showClosePrompt}
+  <Modal title="Unsaved changes" onclose={() => (showClosePrompt = false)}>
+    <div class="stack">
+      <p class="small muted">
+        You have unsaved changes to {device.name}. Do you want to save them before closing?
+      </p>
+      <div class="modal-foot">
+        <button class="btn" type="button" onclick={() => (showClosePrompt = false)}>Keep editing</button>
+        <button class="btn danger" type="button" onclick={discardAndClose} disabled={busy}>Discard</button>
+        <button class="btn primary" type="button" onclick={saveAndClose} disabled={busy}>Save</button>
+      </div>
+    </div>
+  </Modal>
+{/if}
 
 <datalist id="port-kinds">
   {#each PORT_KINDS as k (k)}<option value={k}></option>{/each}
@@ -1140,6 +1243,29 @@
 <style>
   .inspector {
     padding: 14px;
+  }
+
+  .inspector-modal {
+    padding: 0;
+  }
+
+  .insp-sub-max {
+    margin: -6px 0 10px;
+  }
+
+  .max-foot {
+    position: sticky;
+    bottom: -18px;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 16px;
+    padding: 12px 0 2px;
+    border-top: 1px solid var(--border);
+    background: var(--surface);
   }
 
   .insp-header {
