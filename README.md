@@ -29,6 +29,15 @@ docker compose ps
 
 Open `http://localhost:3000`. Data persists in the `raktrak-data` volume across restarts and rebuilds.
 
+The container runs as UID/GID `10001`. Keep the named volume for zero-setup persistence. If you replace it with a host bind mount, make the host directory writable by UID `10001` first, or startup fails with `Error: unable to open database file` (SQLite errcode 14):
+
+```bash
+mkdir -p ./data
+sudo chown -R 10001:10001 ./data
+```
+
+Then mount it as `./data:/data` (add `:Z` on SELinux hosts).
+
 ```bash
 docker compose logs -f raktrak                       # logs + first-run setup token
 docker compose build raktrak && docker compose up -d # rebuild after pulling changes
@@ -71,6 +80,7 @@ volumes:
 Notes for an existing project:
 
 - `build:` is relative to your existing Compose file, or use an absolute path / `image:` if you already built the image.
+- Prefer the named `raktrak-data:/data` volume. If you bind-mount a host path instead, ensure it is writable by UID `10001` (`sudo chown -R 10001:10001 /path/to/data`), since the app runs as a non-root user and SQLite needs write access to the directory.
 - If your project already has a volume key named `raktrak-data` in use, pick a different key; Compose prefixes volume names with the project name.
 - To include it as a separate Compose file instead of copying the block, use `docker compose -f compose.yaml -f apps/raktrak/docker-compose.yml up -d --build` (both must declare the shared volume/network keys you want merged).
 - The service name `raktrak` is assumed by the `docker compose exec raktrak ...` and `logs raktrak` commands in this README; adjust if you rename it.
