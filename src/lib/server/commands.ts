@@ -15,7 +15,7 @@ import {
 } from './auth';
 import { all, get, run, tx, type SqlParam } from './db';
 import { CommandError } from './errors';
-import { computeCascadePlacement, findConflict } from '$lib/rack';
+import { computeCascadePlacement, findConflict, findFreeU } from '$lib/rack';
 import { captureTemplate, instantiateTemplate } from './templates';
 import { importBackup } from './backup';
 import { loadSample } from './sample';
@@ -634,6 +634,32 @@ export function dispatch(
       run('UPDATE devices SET rack_id = NULL, u_start = NULL WHERE id = ? AND user_id = ?', [id, user.id]);
       return { data: { id } };
     }
+    case 'spacer.create': {
+      const user = requireUser(ctx);
+      const rackId = asInt(payload.rack_id, 'rack');
+      const rack = ownedRack(user.id, rackId);
+      const uHeight = asInt(payload.u_height ?? 1, 'height', 1, 60);
+      const mountFace = asEnum(payload.mount_face ?? 'front', 'mount face', MOUNT_FACES);
+      if (uHeight > rack.u_height) {
+        throw new CommandError(`A ${uHeight}U blank cannot fit in a ${rack.u_height}U rack`);
+      }
+      const name = asStr(payload.name ?? '', 'name', 120) || 'Blank';
+      const notes = asStr(payload.notes ?? '', 'notes', 5000);
+      const result = tx(() => {
+        const devices = all<Device>('SELECT * FROM devices WHERE user_id = ? AND rack_id = ?', [user.id, rackId]);
+        const uStart = findFreeU(devices, rackId, uHeight, mountFace, rack.u_height);
+        if (uStart == null) {
+          throw new CommandError(`No free ${mountFace}-face space for a ${uHeight}U blank in ${rack.name}`);
+        }
+        const id = run(
+          `INSERT INTO devices(user_id, site_id, rack_id, u_start, u_height, mount_face, name, role, category, make, model, status, notes)
+           VALUES(?, ?, ?, ?, ?, ?, ?, '', 'spacer', '', '', 'installed', ?)`,
+          [user.id, rack.site_id, rackId, uStart, uHeight, mountFace, name, notes]
+        ).id;
+        return { id, u_start: uStart };
+      });
+      return { data: result };
+    }
     case 'device.duplicate': {
       const user = requireUser(ctx);
       const id = asInt(payload.id, 'device id');
@@ -702,7 +728,8 @@ export function dispatch(
     case 'interface.create': {
       const user = requireUser(ctx);
       const deviceId = asInt(payload.device_id, 'device');
-      ownedDevice(user.id, deviceId);
+      const targetDevice = ownedDevice(user.id, deviceId);
+      if (targetDevice.category === 'spacer') throw new CommandError('Blank faceplates have no ports');
       const label = asRequiredStr(payload.label, 'label', 60);
       assertUniqueLabel(deviceId, label);
       const medium = asEnum(payload.medium ?? 'physical', 'medium', ['physical', 'virtual'] as const);
@@ -724,7 +751,8 @@ export function dispatch(
     case 'interface.bulkCreate': {
       const user = requireUser(ctx);
       const deviceId = asInt(payload.device_id, 'device');
-      ownedDevice(user.id, deviceId);
+      const targetDevice = ownedDevice(user.id, deviceId);
+      if (targetDevice.category === 'spacer') throw new CommandError('Blank faceplates have no ports');
       const prefix = asStr(payload.prefix ?? '', 'prefix', 40);
       const start = asInt(payload.start ?? 1, 'start number', 0, 9999);
       const count = asInt(payload.count ?? 1, 'count', 1, 96);
@@ -844,7 +872,8 @@ export function dispatch(
     case 'baySection.create': {
       const user = requireUser(ctx);
       const deviceId = asInt(payload.device_id, 'device');
-      ownedDevice(user.id, deviceId);
+      const targetDevice = ownedDevice(user.id, deviceId);
+      if (targetDevice.category === 'spacer') throw new CommandError('Blank faceplates have no drive bays');
       const name = asRequiredStr(payload.name, 'section name', 80);
       const face = asEnum(payload.face ?? 'front', 'face', ['front', 'rear'] as const);
       const columns = asInt(payload.columns ?? 4, 'columns', 1, 48);

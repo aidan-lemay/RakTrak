@@ -314,6 +314,20 @@ async function main() {
     await admin.cmd('device.unplace', { id: cascadeBottom.id });
     await admin.cmd('device.unplace', { id: cascadeRear.id });
 
+    // Blank faceplates occupy space and reject ports/bays.
+    const blank = await admin.cmd('spacer.create', {
+      rack_id: rackCascade.id,
+      name: 'Blank 1U',
+      u_height: 1,
+      mount_face: 'front'
+    });
+    assert.equal(blank.u_start, 1);
+    const blankWs = await admin.exportData();
+    assert.equal(blankWs.devices.find((d) => d.id === blank.id).category, 'spacer');
+    await admin.cmdFail('interface.create', { device_id: blank.id, label: 'eth0', kind: 'rj45' }, 400);
+    await admin.cmdFail('baySection.create', { device_id: blank.id, name: 'bays', columns: 2, count: 2 }, 400);
+    await admin.cmd('device.delete', { id: blank.id });
+
     // Interfaces + connections.
     await admin.cmd('interface.bulkCreate', {
       device_id: switchDev.id,

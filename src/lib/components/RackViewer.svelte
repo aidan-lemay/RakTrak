@@ -149,6 +149,7 @@
       <div
         class="rack-device"
         class:selected={selectedId === d.id}
+        class:spacer={d.category === 'spacer'}
         class:editable
         role="button"
         tabindex="0"
@@ -309,6 +310,18 @@
   .rack-device.selected {
     border-color: var(--accent);
     box-shadow: 0 0 0 2px var(--accent-soft);
+  }
+
+  .rack-device.spacer {
+    border-style: dashed;
+    background: repeating-linear-gradient(
+      135deg,
+      var(--surface-2),
+      var(--surface-2) 5px,
+      var(--surface) 5px,
+      var(--surface) 10px
+    );
+    color: var(--muted);
   }
 
   .face-main {

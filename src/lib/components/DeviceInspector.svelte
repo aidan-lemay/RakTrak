@@ -15,10 +15,15 @@
 
   let { device, ws, onnotify = () => {}, ondelete = () => {}, onselect = () => {} } = $props();
 
+  let isSpacer = $derived(device.category === 'spacer');
   let tabs = $derived([
     { key: 'overview', label: 'Overview' },
-    { key: 'interfaces', label: 'Interfaces' },
-    { key: 'storage', label: 'Bays & disks' }
+    ...(isSpacer
+      ? []
+      : [
+          { key: 'interfaces', label: 'Interfaces' },
+          { key: 'storage', label: 'Bays & disks' }
+        ])
   ]);
   let tab = $state('overview');
   let draft = $state({});
@@ -391,6 +396,9 @@
         <span>Notes</span>
         <textarea class="input" rows="3" bind:value={draft.notes} disabled={busy}></textarea>
       </label>
+      {#if isSpacer}
+        <p class="small muted">Blank faceplates occupy rack space only; they have no ports or bays.</p>
+      {/if}
       <div class="row edit-only">
         <button class="btn primary" onclick={save} disabled={busy}>Save changes</button>
         <span class="spacer"></span>

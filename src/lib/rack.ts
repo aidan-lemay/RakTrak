@@ -49,6 +49,26 @@ export function deviceVisibleOnFace(device: { mount_face: string }, face: 'front
   return device.mount_face === 'both' || device.mount_face === face;
 }
 
+export function findFreeU<T extends PlacedDeviceLike>(
+  devices: T[],
+  rackId: number,
+  uHeight: number,
+  mountFace: string,
+  rackHeight: number
+): number | null {
+  const rackDevices = devices.filter((d) => d.rack_id === rackId && d.u_start != null);
+  for (let u = 1; u + uHeight - 1 <= rackHeight; u++) {
+    const conflict = rackDevices.some(
+      (d) =>
+        d.u_start != null &&
+        facesOverlap(d.mount_face, mountFace) &&
+        rangesOverlap(d.u_start, d.u_height, u, uHeight)
+    );
+    if (!conflict) return u;
+  }
+  return null;
+}
+
 export interface CascadeMove {
   id: number;
   u_start: number;

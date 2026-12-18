@@ -179,6 +179,7 @@ export const DEVICE_CATEGORIES = [
   'shelf',
   'desktop',
   'virtual',
+  'spacer',
   'other'
 ] as const;
 export const MOUNT_FACES = ['front', 'rear', 'both'] as const;

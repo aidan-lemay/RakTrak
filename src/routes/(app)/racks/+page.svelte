@@ -22,6 +22,7 @@
 
   let siteForm = $state({ id: null, name: '', kind: 'home', notes: '' });
   let rackForm = $state({ id: null, name: '', u_height: 12, notes: '' });
+  let spacerForm = $state({ name: 'Blank', u_height: 1, mount_face: 'front', notes: '' });
   let deviceForm = $state({
     name: '',
     role: '',
@@ -83,6 +84,12 @@
       ? { id: r.id, name: r.name, u_height: r.u_height, notes: r.notes }
       : { id: null, name: '', u_height: 12, notes: '' };
     modal = 'rack';
+  }
+
+  function openSpacerModal() {
+    if (!rack) return;
+    spacerForm = { name: 'Blank', u_height: 1, mount_face: face, notes: '' };
+    modal = 'spacer';
   }
 
   function openDeviceModal() {
@@ -166,6 +173,26 @@
       modal = null;
     } catch (err) {
       notify(err.message || 'Could not add device', 'error');
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function submitSpacer(e) {
+    e.preventDefault();
+    if (!rack) return;
+    busy = true;
+    try {
+      const res = await command('spacer.create', {
+        rack_id: rack.id,
+        ...spacerForm,
+        u_height: Number(spacerForm.u_height)
+      });
+      deviceId = res.id;
+      notify(`Blank added at U${res.u_start}`);
+      modal = null;
+    } catch (err) {
+      notify(err.message || 'Could not add blank faceplate', 'error');
     } finally {
       busy = false;
     }
@@ -402,9 +429,10 @@
                 <button class:active={face === 'front'} onclick={() => (face = 'front')}>Front</button>
                 <button class:active={face === 'rear'} onclick={() => (face = 'rear')}>Rear</button>
               </div>
-              <button class="btn ghost sm edit-only" onclick={() => openRackModal(rack)} disabled={busy}>Edit</button>
-              <button class="btn ghost sm edit-only" onclick={saveRackTemplate} disabled={busy}>Save as template</button>
-              <button class="btn ghost sm danger edit-only" onclick={deleteRack} disabled={busy}>Delete</button>
+               <button class="btn ghost sm edit-only" onclick={openSpacerModal} disabled={busy}>Add blank</button>
+               <button class="btn ghost sm edit-only" onclick={() => openRackModal(rack)} disabled={busy}>Edit</button>
+               <button class="btn ghost sm edit-only" onclick={saveRackTemplate} disabled={busy}>Save as template</button>
+               <button class="btn ghost sm danger edit-only" onclick={deleteRack} disabled={busy}>Delete</button>
             </div>
           </div>
           {#if rack.notes}<p class="small muted rack-notes">{rack.notes}</p>{/if}
@@ -511,7 +539,39 @@
   </Modal>
 {/if}
 
-{#if modal === 'device'}
+ {#if modal === 'spacer'}
+   <Modal title="Add blank faceplate" onclose={closeModal}>
+     <form class="stack" onsubmit={submitSpacer}>
+       <label class="field">
+         <span>Label</span>
+         <input class="input" bind:value={spacerForm.name} required maxlength="120" />
+       </label>
+       <div class="grid-2">
+         <label class="field">
+           <span>Height (U)</span>
+           <input class="input" type="number" min="1" max={rack?.u_height ?? 60} bind:value={spacerForm.u_height} required />
+         </label>
+         <label class="field">
+           <span>Mount face</span>
+           <select class="input" bind:value={spacerForm.mount_face}>
+             {#each MOUNT_FACES as f (f)}<option value={f}>{f}</option>{/each}
+           </select>
+         </label>
+       </div>
+       <label class="field">
+         <span>Notes</span>
+         <textarea class="input" rows="2" bind:value={spacerForm.notes}></textarea>
+       </label>
+       <p class="small muted">Placed at the lowest free U range in {rack?.name || 'the rack'}. Move or resize it like any device.</p>
+       <div class="modal-foot">
+         <button class="btn" type="button" onclick={closeModal}>Cancel</button>
+         <button class="btn primary" type="submit" disabled={busy}>Add blank</button>
+       </div>
+     </form>
+   </Modal>
+ {/if}
+
+ {#if modal === 'device'}
   <Modal title="Add device" onclose={closeModal}>
     <form class="stack" onsubmit={submitDevice}>
       <div class="grid-2">
