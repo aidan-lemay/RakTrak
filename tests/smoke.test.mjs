@@ -901,6 +901,71 @@ async function main() {
     const bobExport = await bob.exportData();
     assert.equal(bobExport.sites.length, 0);
 
+    // Device config export/import (merge, serial conflicts, clear conflicts).
+    const homeRestored = restored.sites.find((s) => s.name === 'Home');
+    const serverRestored = restored.devices.find((d) => d.name === 'server-1');
+    const cfg = await admin.cmd('config.export', { id: serverRestored.id });
+    assert.equal(cfg.format, 'raktrak-device-config');
+    assert.equal(cfg.version, 1);
+    assert.equal(cfg.device.name, 'server-1');
+    assert.equal(cfg.interfaces.length, 4);
+    assert.equal(cfg.bay_sections.length, 1);
+    assert.equal(cfg.drives.length, 8);
+    assert.equal(cfg.pools.length, 2);
+    const cfgP1 = cfg.interfaces.find((i) => i.label === 'eth1');
+    assert.ok(cfgP1);
+    assert.ok(!('user_id' in cfg.drives[0]));
+    const cfgCreate = await admin.cmd('config.import', { data: cfg, site_id: homeRestored.id });
+    assert.equal(cfgCreate.created_device, true);
+    assert.equal(cfgCreate.interfaces_created, 4);
+    assert.equal(cfgCreate.sections_created, 1);
+    assert.equal(cfgCreate.bays_created, 8);
+    assert.equal(cfgCreate.pools_created, 2);
+    assert.equal(cfgCreate.vdevs_created, 3);
+    assert.equal(cfgCreate.drives_created, 0);
+    assert.equal(cfgCreate.serial_conflicts, 8);
+    assert.equal(cfgCreate.drives_skipped, 8);
+    const cfgRetry = await admin.cmd('config.import', {
+      data: cfg,
+      device_id: cfgCreate.device_id,
+      clear_serial_conflicts: true
+    });
+    assert.equal(cfgRetry.interfaces_skipped, 4);
+    assert.equal(cfgRetry.sections_created, 0);
+    assert.equal(cfgRetry.bays_created, 0);
+    assert.equal(cfgRetry.pools_created, 0);
+    assert.equal(cfgRetry.vdevs_created, 0);
+    assert.equal(cfgRetry.drives_created, 8);
+    assert.equal(cfgRetry.serial_conflicts, 8);
+    const cfgWs = await admin.exportData();
+    const cfgDrives = cfgWs.drives.filter(
+      (d) => d.bay_id != null && cfgWs.bays.some((b) => b.id === d.bay_id && cfgWs.bay_sections.some((s) => s.id === b.section_id && s.device_id === cfgCreate.device_id))
+    );
+    assert.equal(cfgDrives.length, 8);
+    assert.ok(cfgDrives.every((d) => d.serial === ''));
+    assert.ok(cfgDrives.every((d) => d.vdev_id != null && cfgWs.pool_vdevs.some((v) => v.id === d.vdev_id && v.pool_id === d.pool_id)));
+    await admin.cmdFail('config.import', { data: { format: 'nope' }, site_id: homeRestored.id }, 400);
+    await admin.cmdFail('config.export', { id: 999999 }, 404);
+    // Template files round-trip.
+    const rackTemplate = restored.templates.find((t) => t.kind === 'rack');
+    const tplFile = await admin.cmd('template.export', { id: rackTemplate.id });
+    assert.equal(tplFile.format, 'raktrak-template');
+    assert.equal(tplFile.kind, 'rack');
+    const importedTpl = await admin.cmd('template.import', { data: tplFile });
+    assert.ok(importedTpl.id);
+    await admin.cmdFail('template.import', { data: { format: 'raktrak-template', version: 1, kind: 'nope', name: 'x', payload: {} } }, 400);
+    await admin.cmdFail('template.import', { data: { format: 'nope' } }, 400);
+    // Backup v1 compatibility: restores with default vdevs and drive memberships.
+    const v1Backup = { ...backup, version: 1 };
+    delete v1Backup.pool_vdevs;
+    const v1Imported = await admin.cmd('backup.import', { data: v1Backup });
+    assert.equal(v1Imported.summary.pool_vdevs, backup.pools.length);
+    const v1Ws = await admin.exportData();
+    assert.equal(v1Ws.pool_vdevs.length, backup.pools.length);
+    const v1PoolDrives = v1Ws.drives.filter((d) => d.pool_id != null);
+    assert.ok(v1PoolDrives.length > 0);
+    assert.ok(v1PoolDrives.every((d) => d.vdev_id != null));
+
     // Sample data.
     const sample = await admin.cmd('sample.load');
     assert.ok(sample.siteId);

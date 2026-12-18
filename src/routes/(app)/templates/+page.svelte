@@ -2,6 +2,7 @@
   import { command } from '$lib/api';
   import Modal from '$lib/components/Modal.svelte';
   import { formatDate } from '$lib/format';
+  import { downloadJson, safeFilename } from '$lib/download';
 
   let { data } = $props();
   const ws = $derived(data.workspace);
@@ -15,6 +16,8 @@
   let error = $state('');
   let busy = $state(false);
   let toast = $state(null);
+  let tplImportInput = $state();
+  let importBusy = $state(false);
 
   let toastTimer;
   function notify(text, kind = 'success') {
@@ -129,6 +132,40 @@
     }
   }
 
+  async function exportTemplate(tpl) {
+    busy = true;
+    try {
+      const res = await command('template.export', { id: tpl.id });
+      downloadJson(`${safeFilename(tpl.name)}-template.json`, res);
+      notify('Template exported');
+    } catch (err) {
+      notify(err.message || 'Could not export template', 'error');
+    } finally {
+      busy = false;
+    }
+  }
+
+  function triggerTemplateImport() {
+    tplImportInput?.click();
+  }
+
+  async function importTemplateFile(e) {
+    const input = e.currentTarget;
+    const file = input.files?.[0];
+    if (!file) return;
+    importBusy = true;
+    try {
+      const parsed = JSON.parse(await file.text());
+      await command('template.import', { data: parsed });
+      notify('Template imported');
+    } catch (err) {
+      notify(err.message || 'Could not import template', 'error');
+    } finally {
+      importBusy = false;
+      input.value = '';
+    }
+  }
+
   async function remove(tpl) {
     if (!confirm(`Delete template "${tpl.name}"? Existing devices and racks are unaffected.`)) return;
     busy = true;
@@ -143,12 +180,26 @@
   }
 </script>
 
-<div class="page-head">
-  <div>
-    <h1>Templates</h1>
-    <p class="sub">Reusable snapshots of devices, racks, bay sections, and pools. Use “Save as template” on any item.</p>
-  </div>
-</div>
+ <div class="page-head">
+   <div>
+     <h1>Templates</h1>
+     <p class="sub">Reusable snapshots of devices, racks, bay sections, and pools. Use “Save as template” on any item.</p>
+   </div>
+   <div class="row edit-only">
+     <button class="btn" onclick={triggerTemplateImport} disabled={busy || importBusy}>
+       {importBusy ? 'Importing…' : 'Import template'}
+     </button>
+     <input
+       bind:this={tplImportInput}
+       class="sr-input"
+       type="file"
+       accept=".json,application/json"
+       onchange={importTemplateFile}
+       tabindex="-1"
+       aria-hidden="true"
+     />
+   </div>
+ </div>
 
 <div class="row toolbar">
   <div class="segmented">
@@ -185,12 +236,13 @@
         </div>
         {#if t.description}<p class="small tpl-desc">{t.description}</p>{/if}
         <p class="small muted">Saved {formatDate(t.created_at)}</p>
-        <div class="row edit-only">
-          <button class="btn primary sm" onclick={() => openUse(t)} disabled={busy}>Use</button>
-          <button class="btn ghost sm" onclick={() => openEdit(t)} disabled={busy}>Edit</button>
-          <span class="spacer"></span>
-          <button class="btn ghost sm danger" onclick={() => remove(t)} disabled={busy}>Delete</button>
-        </div>
+         <div class="row edit-only">
+           <button class="btn primary sm" onclick={() => openUse(t)} disabled={busy}>Use</button>
+           <button class="btn ghost sm" onclick={() => openEdit(t)} disabled={busy}>Edit</button>
+           <button class="btn ghost sm" onclick={() => exportTemplate(t)} disabled={busy}>Export</button>
+           <span class="spacer"></span>
+           <button class="btn ghost sm danger" onclick={() => remove(t)} disabled={busy}>Delete</button>
+         </div>
       </div>
     {/each}
   </div>
@@ -269,7 +321,10 @@
   <div class="toast" class:error={toast.kind === 'error'} role="status">{toast.text}</div>
 {/if}
 
-<style>
+ <style>
+  .sr-input {
+    display: none;
+  }
   .toolbar {
     margin-bottom: 14px;
   }

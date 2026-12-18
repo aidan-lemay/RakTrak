@@ -5,6 +5,7 @@
   import DriveEditor from '$lib/components/DriveEditor.svelte';
   import { driveState, formatGb, poolHealthBadge } from '$lib/format';
   import { calculatePoolCapacity } from '$lib/storage';
+  import { downloadJson, safeFilename } from '$lib/download';
   import {
     BAY_TEMPLATES,
     DEVICE_CATEGORIES,
@@ -54,6 +55,16 @@
   let showBayForm = $state(false);
   let bayForm = $state({ name: '3.5" bays', face: 'front', columns: 4, count: 4, prefix: 'Bay ', start: 1, form_factor: '3.5"' });
   let driveModal = $state(null);
+  let showImportConfig = $state(false);
+  let importConfig = $state({
+    data: null,
+    filename: '',
+    replace_interfaces: false,
+    replace_bays: false,
+    clear_serial_conflicts: false
+  });
+  let configError = $state('');
+  let configBusy = $state(false);
 
   $effect(() => {
     draft = {
@@ -198,6 +209,71 @@
 
   async function saveDeviceTemplate() {
     await run(() => command('template.create', { kind: 'device', source_id: device.id }), 'Saved as device template');
+  }
+
+  async function exportConfig() {
+    configBusy = true;
+    try {
+      const res = await command('config.export', { id: device.id });
+      downloadJson(`${safeFilename(device.name)}-config.json`, res);
+      onnotify('Device config exported');
+    } catch (err) {
+      onnotify(err.message || 'Could not export config', 'error');
+    } finally {
+      configBusy = false;
+    }
+  }
+
+  function openImportConfig() {
+    configError = '';
+    importConfig = {
+      data: null,
+      filename: '',
+      replace_interfaces: false,
+      replace_bays: false,
+      clear_serial_conflicts: false
+    };
+    showImportConfig = true;
+  }
+
+  async function readConfigFile(e) {
+    const file = e.currentTarget.files?.[0];
+    if (!file) return;
+    configError = '';
+    try {
+      const parsed = JSON.parse(await file.text());
+      importConfig = { ...importConfig, data: parsed, filename: file.name };
+    } catch {
+      importConfig = { ...importConfig, data: null, filename: file.name };
+      configError = 'That file is not valid JSON';
+    }
+  }
+
+  async function submitImportConfig(e) {
+    e.preventDefault();
+    if (!importConfig.data) {
+      configError = 'Choose a JSON config file first';
+      return;
+    }
+    configBusy = true;
+    configError = '';
+    try {
+      const res = await command('config.import', {
+        data: importConfig.data,
+        device_id: device.id,
+        replace_interfaces: importConfig.replace_interfaces,
+        replace_bays: importConfig.replace_bays,
+        clear_serial_conflicts: importConfig.clear_serial_conflicts
+      });
+      onnotify(
+        `Imported ${res.interfaces_created} interfaces, ${res.drives_created} drives, ${res.pools_created} pools; ${res.drives_skipped} drives skipped`
+      );
+      showImportConfig = false;
+    } catch (err) {
+      configError = err.message || 'Import failed';
+    } finally {
+      configBusy = false;
+    }
   }
 
   async function saveSectionTemplate(section) {
@@ -488,6 +564,10 @@
         <button class="btn ghost sm" onclick={duplicate} disabled={busy}>Duplicate</button>
         <button class="btn ghost sm" onclick={saveDeviceTemplate} disabled={busy}>Save as template</button>
         <button class="btn danger sm" onclick={remove} disabled={busy}>Delete</button>
+      </div>
+      <div class="row edit-only">
+        <button class="btn ghost sm" onclick={exportConfig} disabled={busy || configBusy}>Export config</button>
+        <button class="btn ghost sm" onclick={openImportConfig} disabled={busy || configBusy}>Import config</button>
       </div>
 
       <hr class="hr" />
@@ -998,6 +1078,43 @@
         onclose={() => (driveModal = null)}
       />
     {/key}
+  </Modal>
+{/if}
+
+{#if showImportConfig}
+  <Modal title="Import device config" onclose={() => (showImportConfig = false)}>
+    <form class="stack" onsubmit={submitImportConfig}>
+      {#if configError}<div class="notice error">{configError}</div>{/if}
+      <label class="field">
+        <span>Config JSON file</span>
+        <input class="input" type="file" accept=".json,application/json" onchange={readConfigFile} />
+      </label>
+      {#if importConfig.filename}
+        <span class="small muted">Loaded {importConfig.filename}</span>
+      {/if}
+      <label class="check">
+        <input type="checkbox" bind:checked={importConfig.replace_interfaces} />
+        Replace existing interfaces (removes their connections)
+      </label>
+      <label class="check">
+        <input type="checkbox" bind:checked={importConfig.replace_bays} />
+        Replace bay layout (existing drives become loose)
+      </label>
+      <label class="check">
+        <input type="checkbox" bind:checked={importConfig.clear_serial_conflicts} />
+        Clear serial numbers that conflict with existing drives
+      </label>
+      <p class="small muted">
+        Default is merge: missing interfaces, bays, pools, vdevs, and drives are added; existing labels and occupied bays
+        are skipped. Conflicting serials skip the drive unless clearing is enabled.
+      </p>
+      <div class="modal-foot">
+        <button class="btn" type="button" onclick={() => (showImportConfig = false)}>Cancel</button>
+        <button class="btn primary" type="submit" disabled={configBusy}>
+          {configBusy ? 'Importing…' : 'Import config'}
+        </button>
+      </div>
+    </form>
   </Modal>
 {/if}
 

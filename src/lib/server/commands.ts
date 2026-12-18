@@ -19,6 +19,7 @@ import { computeCascadePlacement, findConflict, findFreeU } from '$lib/rack';
 import { captureTemplate, instantiateTemplate } from './templates';
 import { importBackup } from './backup';
 import { loadSample } from './sample';
+import { exportDeviceConfig, importDeviceConfig } from './config';
 import {
   DEVICE_CATEGORIES,
   DEVICE_STATUSES,
@@ -1258,6 +1259,68 @@ export function dispatch(
         name: payload.name
       });
       return { data: result };
+    }
+    case 'template.export': {
+      const user = requireUser(ctx);
+      const id = asInt(payload.id, 'template id');
+      const tpl = ownedTemplate(user.id, id);
+      return {
+        data: {
+          format: 'raktrak-template',
+          version: 1,
+          exported_at: new Date().toISOString(),
+          kind: tpl.kind,
+          name: tpl.name,
+          description: tpl.description,
+          payload: tpl.payload
+        }
+      };
+    }
+    case 'template.import': {
+      const user = requireUser(ctx);
+      const raw = payload.data;
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        throw new CommandError('Invalid template file');
+      }
+      const data = raw as Record<string, unknown>;
+      if (data.format !== 'raktrak-template' || Number(data.version) !== 1) {
+        throw new CommandError('Unsupported template file. Expected a RakTrak template version 1.');
+      }
+      const kind = asEnum(data.kind, 'template kind', ['device', 'rack', 'bay_section', 'pool'] as const);
+      const name = asRequiredStr(data.name, 'name', 120);
+      const description = asStr(data.description ?? '', 'description', 1000);
+      if (!data.payload || typeof data.payload !== 'object' || Array.isArray(data.payload)) {
+        throw new CommandError('Invalid template payload');
+      }
+      const payloadJson = JSON.stringify(data.payload);
+      if (payloadJson.length > 2_000_000) throw new CommandError('Template payload is too large');
+      const id = run('INSERT INTO templates(user_id, kind, name, description, payload) VALUES(?, ?, ?, ?, ?)', [
+        user.id,
+        kind,
+        name,
+        description,
+        payloadJson
+      ]).id;
+      return { data: { id } };
+    }
+
+    // --- Device config transfer ---
+    case 'config.export': {
+      const user = requireUser(ctx);
+      const id = asInt(payload.id, 'device id');
+      ownedDevice(user.id, id);
+      return { data: exportDeviceConfig(user.id, id) };
+    }
+    case 'config.import': {
+      const user = requireUser(ctx);
+      const summary = importDeviceConfig(user.id, payload.data, {
+        device_id: payload.device_id,
+        site_id: payload.site_id,
+        replace_interfaces: payload.replace_interfaces,
+        replace_bays: payload.replace_bays,
+        clear_serial_conflicts: payload.clear_serial_conflicts
+      });
+      return { data: summary };
     }
 
     // --- Public shares ---

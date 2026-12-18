@@ -15,6 +15,8 @@
   let face = $state('front');
   let dragging = $state(null);
   let trayOver = $state(false);
+  let importFileInput = $state();
+  let importBusy = $state(false);
   let toast = $state(null);
   let modal = $state(null);
   let busy = $state(false);
@@ -175,6 +177,30 @@
       notify(err.message || 'Could not add device', 'error');
     } finally {
       busy = false;
+    }
+  }
+
+  function triggerImportDevice() {
+    importFileInput?.click();
+  }
+
+  async function importNewDevice(e) {
+    const input = e.currentTarget;
+    const file = input.files?.[0];
+    if (!file || !site) return;
+    importBusy = true;
+    try {
+      const parsed = JSON.parse(await file.text());
+      const res = await command('config.import', { data: parsed, site_id: site.id });
+      deviceId = res.device_id;
+      notify(
+        `Imported device (${res.interfaces_created} interfaces, ${res.drives_created} drives, ${res.pools_created} pools)`
+      );
+    } catch (err) {
+      notify(err.message || 'Could not import device config', 'error');
+    } finally {
+      importBusy = false;
+      input.value = '';
     }
   }
 
@@ -372,10 +398,24 @@
         ondragleave={handleTrayDragLeave}
         ondrop={handleTrayDrop}
       >
-        <div class="card-head">
-          <span class="section-title">Unplaced</span>
-          <button class="btn ghost sm edit-only" onclick={openDeviceModal} disabled={busy}>Add</button>
-        </div>
+         <div class="card-head">
+           <span class="section-title">Unplaced</span>
+           <span class="row tight edit-only">
+             <button class="btn ghost sm" onclick={triggerImportDevice} disabled={busy || importBusy}>
+               {importBusy ? 'Importing…' : 'Import'}
+             </button>
+             <button class="btn ghost sm" onclick={openDeviceModal} disabled={busy}>Add</button>
+           </span>
+           <input
+             bind:this={importFileInput}
+             class="sr-input"
+             type="file"
+             accept=".json,application/json"
+             onchange={importNewDevice}
+             tabindex="-1"
+             aria-hidden="true"
+           />
+         </div>
         <div class="tray">
           {#each unplaced as d (d.id)}
             <div
@@ -704,6 +744,10 @@
   .tray {
     display: flex;
     flex-direction: column;
+  }
+
+  .sr-input {
+    display: none;
   }
 
   .tray-card {
