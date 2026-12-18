@@ -258,6 +258,62 @@ async function main() {
     });
     await admin.cmdFail('device.place', { id: serverDev.id, rack_id: rackTiny.id, u_start: 4 }, 400);
 
+    // Cascade placement: dragged device takes slot and pushes same-face devices down.
+    const rackCascade = await admin.cmd('rack.create', { site_id: homeSite.id, name: 'Cascade Rack', u_height: 6 });
+    const cascadeMover = await admin.cmd('device.create', {
+      site_id: homeSite.id,
+      name: 'cascade-mover',
+      u_height: 1,
+      mount_face: 'front'
+    });
+    const cascadeTop = await admin.cmd('device.create', {
+      site_id: homeSite.id,
+      name: 'cascade-top',
+      u_height: 1,
+      mount_face: 'front',
+      rack_id: rackCascade.id,
+      u_start: 3
+    });
+    const cascadeBottom = await admin.cmd('device.create', {
+      site_id: homeSite.id,
+      name: 'cascade-bottom',
+      u_height: 1,
+      mount_face: 'front',
+      rack_id: rackCascade.id,
+      u_start: 2
+    });
+    const cascadeRear = await admin.cmd('device.create', {
+      site_id: homeSite.id,
+      name: 'cascade-rear',
+      u_height: 1,
+      mount_face: 'rear',
+      rack_id: rackCascade.id,
+      u_start: 3
+    });
+    const cascadeRes = await admin.cmd('device.placeCascade', {
+      id: cascadeMover.id,
+      rack_id: rackCascade.id,
+      u_start: 3
+    });
+    assert.equal(cascadeRes.moved.length, 2);
+    let cascadeWs = await admin.exportData();
+    assert.equal(cascadeWs.devices.find((d) => d.id === cascadeMover.id).u_start, 3);
+    assert.equal(cascadeWs.devices.find((d) => d.id === cascadeTop.id).u_start, 2);
+    assert.equal(cascadeWs.devices.find((d) => d.id === cascadeBottom.id).u_start, 1);
+    assert.equal(cascadeWs.devices.find((d) => d.id === cascadeRear.id).u_start, 3);
+    const cascadeFail = await admin.cmdFail(
+      'device.placeCascade',
+      { id: cascadeMover.id, rack_id: rackCascade.id, u_start: 1 },
+      400
+    );
+    assert.match(cascadeFail.message, /No space below/);
+    cascadeWs = await admin.exportData();
+    assert.equal(cascadeWs.devices.find((d) => d.id === cascadeMover.id).u_start, 3);
+    await admin.cmd('device.unplace', { id: cascadeMover.id });
+    await admin.cmd('device.unplace', { id: cascadeTop.id });
+    await admin.cmd('device.unplace', { id: cascadeBottom.id });
+    await admin.cmd('device.unplace', { id: cascadeRear.id });
+
     // Interfaces + connections.
     await admin.cmd('interface.bulkCreate', {
       device_id: switchDev.id,

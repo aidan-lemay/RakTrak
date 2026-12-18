@@ -14,6 +14,7 @@
   let deviceId = $state(null);
   let face = $state('front');
   let dragging = $state(null);
+  let trayOver = $state(false);
   let toast = $state(null);
   let modal = $state(null);
   let busy = $state(false);
@@ -220,12 +221,47 @@
     if (!rack) return;
     dragging = null;
     try {
-      await command('device.place', { id: devId, rack_id: rack.id, u_start: uStart });
+      const res = await command('device.placeCascade', { id: devId, rack_id: rack.id, u_start: uStart });
       const d = ws.devices.find((x) => x.id === devId);
-      notify(`${d?.name || 'Device'} placed at U${uStart}`);
+      const shifted = Array.isArray(res?.moved) ? res.moved.length : 0;
+      notify(
+        `${d?.name || 'Device'} placed at U${uStart}${shifted ? ` · ${shifted} device${shifted === 1 ? '' : 's'} shifted` : ''}`
+      );
     } catch (err) {
       notify(err.message || 'Could not place device', 'error');
     }
+  }
+
+  async function unplaceDevice(devId) {
+    dragging = null;
+    trayOver = false;
+    try {
+      const d = ws.devices.find((x) => x.id === devId);
+      await command('device.unplace', { id: devId });
+      notify(`${d?.name || 'Device'} moved to unplaced`);
+    } catch (err) {
+      notify(err.message || 'Could not unplace device', 'error');
+    }
+  }
+
+  function handleTrayDragOver(e) {
+    if (mobile || !dragging || dragging.device.rack_id == null) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    trayOver = true;
+  }
+
+  function handleTrayDragLeave(e) {
+    if (!e.currentTarget.contains(e.relatedTarget)) trayOver = false;
+  }
+
+  async function handleTrayDrop(e) {
+    e.preventDefault();
+    trayOver = false;
+    const current = dragging;
+    dragging = null;
+    if (!current || current.device.rack_id == null) return;
+    await unplaceDevice(current.device.id);
   }
 
   function startTrayDrag(e, d) {
@@ -300,7 +336,15 @@
         </div>
       </div>
 
-      <div class="card flush">
+      <div
+        class="card flush tray-card"
+        class:tray-over={trayOver}
+        role="region"
+        aria-label="Unplaced devices"
+        ondragover={handleTrayDragOver}
+        ondragleave={handleTrayDragLeave}
+        ondrop={handleTrayDrop}
+      >
         <div class="card-head">
           <span class="section-title">Unplaced</span>
           <button class="btn ghost sm edit-only" onclick={openDeviceModal} disabled={busy}>Add</button>
@@ -328,11 +372,19 @@
               <span class="small muted">{d.u_height}U{d.role ? ` · ${d.role}` : ''}</span>
             </div>
           {:else}
-            <div class="empty">{ws.devices.some((d) => d.site_id === site.id) ? 'All devices are racked.' : 'No devices yet.'}</div>
+            <div class="empty">
+              {#if trayOver}
+                Drop to unplace
+              {:else}
+                {ws.devices.some((d) => d.site_id === site.id) ? 'All devices are racked.' : 'No devices yet.'}
+              {/if}
+            </div>
           {/each}
         </div>
         {#if unplaced.length > 0 && !mobile}
-          <div class="tray-hint small muted">Drag onto the rack, or click to inspect.</div>
+          <div class="tray-hint small muted">
+            {#if trayOver}Drop to unplace{:else}Drag onto the rack, or click to inspect.{/if}
+          </div>
         {/if}
       </div>
     </div>
@@ -592,6 +644,15 @@
   .tray {
     display: flex;
     flex-direction: column;
+  }
+
+  .tray-card {
+    transition: border-color 120ms ease, background-color 120ms ease;
+  }
+
+  .tray-card.tray-over {
+    border-color: var(--accent);
+    background: var(--accent-soft);
   }
 
   .list-item,

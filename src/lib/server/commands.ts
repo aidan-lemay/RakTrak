@@ -15,7 +15,7 @@ import {
 } from './auth';
 import { all, get, run, tx, type SqlParam } from './db';
 import { CommandError } from './errors';
-import { findConflict } from '$lib/rack';
+import { computeCascadePlacement, findConflict } from '$lib/rack';
 import { captureTemplate, instantiateTemplate } from './templates';
 import { importBackup } from './backup';
 import { loadSample } from './sample';
@@ -597,6 +597,35 @@ export function dispatch(
         user.id
       ]);
       return { data: { id } };
+    }
+    case 'device.placeCascade': {
+      const user = requireUser(ctx);
+      const id = asInt(payload.id, 'device id');
+      const device = ownedDevice(user.id, id);
+      const rackId = asInt(payload.rack_id, 'rack');
+      const rack = ownedRack(user.id, rackId);
+      const uStart = asInt(payload.u_start, 'U position', 1, 60);
+      const devices = all<Device>('SELECT * FROM devices WHERE user_id = ? AND rack_id = ?', [user.id, rackId]);
+      const result = computeCascadePlacement(devices, rackId, device, uStart, rack.u_height);
+      if (!result.ok) throw new CommandError(result.reason);
+      tx(() => {
+        for (const move of result.moves) {
+          run('UPDATE devices SET u_start = ? WHERE id = ? AND rack_id = ? AND user_id = ?', [
+            move.u_start,
+            move.id,
+            rackId,
+            user.id
+          ]);
+        }
+        run('UPDATE devices SET rack_id = ?, u_start = ?, site_id = ? WHERE id = ? AND user_id = ?', [
+          rackId,
+          uStart,
+          rack.site_id,
+          id,
+          user.id
+        ]);
+      });
+      return { data: { id, moved: result.moves } };
     }
     case 'device.unplace': {
       const user = requireUser(ctx);

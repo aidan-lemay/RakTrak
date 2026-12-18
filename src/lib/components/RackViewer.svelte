@@ -1,5 +1,5 @@
 <script>
-  import { deviceVisibleOnFace, findConflict } from '$lib/rack';
+  import { computeCascadePlacement, deviceVisibleOnFace } from '$lib/rack';
 
   let {
     rack,
@@ -21,6 +21,8 @@
   const U_PX = 30;
 
   let preview = $state(null);
+
+  let deviceById = $derived(new Map(devices.map((d) => [d.id, d])));
 
   let uLabels = $derived(Array.from({ length: rack.u_height }, (_, i) => rack.u_height - i));
   let rackDevices = $derived(devices.filter((d) => d.rack_id === rack.id && d.u_start != null));
@@ -82,15 +84,13 @@
     e.dataTransfer.dropEffect = 'move';
     const rect = e.currentTarget.getBoundingClientRect();
     const u = computeU(e.clientY, rect, dragging.grabU || 0, dragging.device.u_height);
-    const conflict = findConflict(
-      rackDevices,
-      rack.id,
+    const result = computeCascadePlacement(devices, rack.id, dragging.device, u, rack.u_height);
+    preview = {
       u,
-      dragging.device.u_height,
-      dragging.device.mount_face,
-      dragging.device.id
-    );
-    preview = { u, ok: !conflict, conflict: conflict ? conflict.name : '' };
+      ok: result.ok,
+      conflict: result.ok ? '' : result.reason,
+      moves: result.ok ? result.moves : []
+    };
   }
 
   function handleDragLeave(e) {
@@ -204,6 +204,19 @@
     {/each}
 
     {#if preview && dragging}
+      {#if preview.ok}
+        {#each preview.moves as m (m.id)}
+          {@const moved = deviceById.get(m.id)}
+          {#if moved}
+            <div
+              class="rack-ghost displaced"
+              style="bottom: calc({m.u_start - 1} * var(--uh) + 2px); height: calc({moved.u_height} * var(--uh) - 4px);"
+            >
+              {moved.name} → U{m.u_start}{moved.u_height > 1 ? `–U${m.u_start + moved.u_height - 1}` : ''}
+            </div>
+          {/if}
+        {/each}
+      {/if}
       <div
         class="rack-ghost"
         class:bad={!preview.ok}
@@ -212,7 +225,7 @@
         {#if preview.ok}
           U{preview.u}{dragging.device.u_height > 1 ? `–U${preview.u + dragging.device.u_height - 1}` : ''} · {dragging.device.name}
         {:else}
-          Conflict: {preview.conflict}
+          {preview.conflict}
         {/if}
       </div>
     {/if}
@@ -402,5 +415,15 @@
     border-color: var(--error);
     background: var(--error-soft);
     color: var(--error);
+  }
+
+  .rack-ghost.displaced {
+    z-index: 4;
+    border-style: dotted;
+    border-width: 1px;
+    background: color-mix(in srgb, var(--warning) 10%, transparent);
+    border-color: var(--warning);
+    color: var(--warning);
+    opacity: 0.9;
   }
 </style>
