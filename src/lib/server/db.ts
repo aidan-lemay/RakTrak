@@ -251,6 +251,15 @@ const MIGRATIONS: Migration[] = [
       }
       db.exec('CREATE INDEX IF NOT EXISTS idx_pool_vdevs_pool ON pool_vdevs(pool_id)');
     }
+  },
+  {
+    version: 4,
+    name: 'device locations for unracked gear',
+    up(db) {
+      if (!columnExists(db, 'devices', 'location')) {
+        db.exec("ALTER TABLE devices ADD COLUMN location TEXT NOT NULL DEFAULT ''");
+      }
+    }
   }
 ];
 

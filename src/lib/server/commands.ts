@@ -604,6 +604,7 @@ export function dispatch(
       const mountFace = asEnum(payload.mount_face ?? 'both', 'mount face', MOUNT_FACES);
       const status = asEnum(payload.status ?? 'installed', 'status', DEVICE_STATUSES);
       const notes = asStr(payload.notes ?? '', 'notes', 5000);
+      const location = rackId != null ? '' : asStr(payload.location ?? '', 'location', 120).trim();
       let uStart: number | null = null;
       if (rackId != null) {
         uStart = asInt(payload.u_start ?? 1, 'U position', 1, 60);
@@ -611,9 +612,9 @@ export function dispatch(
         assertPlacement(user.id, { id: 0, u_height: uHeight, mount_face: mountFace }, rack, uStart);
       }
       const id = run(
-        `INSERT INTO devices(user_id, site_id, rack_id, u_start, u_height, mount_face, name, role, category, make, model, status, notes)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [user.id, siteId, rackId, uStart, uHeight, mountFace, name, role, category, make, model, status, notes]
+        `INSERT INTO devices(user_id, site_id, rack_id, u_start, u_height, mount_face, name, role, category, make, model, status, notes, location)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [user.id, siteId, rackId, uStart, uHeight, mountFace, name, role, category, make, model, status, notes, location]
       ).id;
       return { data: { id } };
     }
@@ -630,14 +631,16 @@ export function dispatch(
       const mountFace = asEnum(payload.mount_face ?? device.mount_face, 'mount face', MOUNT_FACES);
       const status = asEnum(payload.status ?? device.status, 'status', DEVICE_STATUSES);
       const notes = asStr(payload.notes ?? '', 'notes', 5000);
+      const location =
+        device.rack_id == null ? asStr(payload.location ?? device.location, 'location', 120).trim() : '';
       if (device.rack_id != null && device.u_start != null) {
         const rack = ownedRack(user.id, device.rack_id);
         assertPlacement(user.id, { id, u_height: uHeight, mount_face: mountFace }, rack, device.u_start);
       }
       run(
         `UPDATE devices SET name = ?, role = ?, category = ?, make = ?, model = ?, u_height = ?,
-         mount_face = ?, status = ?, notes = ? WHERE id = ? AND user_id = ?`,
-        [name, role, category, make, model, uHeight, mountFace, status, notes, id, user.id]
+         mount_face = ?, status = ?, notes = ?, location = ? WHERE id = ? AND user_id = ?`,
+        [name, role, category, make, model, uHeight, mountFace, status, notes, location, id, user.id]
       );
       return { data: { id } };
     }
@@ -649,7 +652,7 @@ export function dispatch(
       const rack = ownedRack(user.id, rackId);
       const uStart = asInt(payload.u_start, 'U position', 1, 60);
       assertPlacement(user.id, device, rack, uStart);
-      run('UPDATE devices SET rack_id = ?, u_start = ?, site_id = ? WHERE id = ? AND user_id = ?', [
+      run('UPDATE devices SET rack_id = ?, u_start = ?, site_id = ?, location = \'\' WHERE id = ? AND user_id = ?', [
         rackId,
         uStart,
         rack.site_id,
@@ -677,7 +680,7 @@ export function dispatch(
             user.id
           ]);
         }
-        run('UPDATE devices SET rack_id = ?, u_start = ?, site_id = ? WHERE id = ? AND user_id = ?', [
+        run('UPDATE devices SET rack_id = ?, u_start = ?, site_id = ?, location = \'\' WHERE id = ? AND user_id = ?', [
           rackId,
           uStart,
           rack.site_id,
@@ -691,7 +694,10 @@ export function dispatch(
       const user = requireUser(ctx);
       const id = asInt(payload.id, 'device id');
       ownedDevice(user.id, id);
-      run('UPDATE devices SET rack_id = NULL, u_start = NULL WHERE id = ? AND user_id = ?', [id, user.id]);
+      run(
+        "UPDATE devices SET location = CASE WHEN rack_id IS NOT NULL THEN '' ELSE location END, rack_id = NULL, u_start = NULL WHERE id = ? AND user_id = ?",
+        [id, user.id]
+      );
       return { data: { id } };
     }
     case 'spacer.create': {
@@ -726,8 +732,8 @@ export function dispatch(
       const device = ownedDevice(user.id, id);
       const newId = tx(() => {
         const newDeviceId = run(
-          `INSERT INTO devices(user_id, site_id, rack_id, u_start, u_height, mount_face, name, role, category, make, model, status, notes)
-           VALUES(?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO devices(user_id, site_id, rack_id, u_start, u_height, mount_face, name, role, category, make, model, status, notes, location)
+           VALUES(?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             user.id,
             device.site_id,
@@ -739,7 +745,8 @@ export function dispatch(
             device.make,
             device.model,
             'spare',
-            device.notes
+            device.notes,
+            device.location
           ]
         ).id;
         const interfaces = all<NetInterface>(

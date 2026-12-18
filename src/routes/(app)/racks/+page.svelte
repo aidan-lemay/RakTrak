@@ -29,6 +29,7 @@
     name: '',
     role: '',
     category: 'server',
+    location: '',
     make: '',
     model: '',
     u_height: 1,
@@ -58,6 +59,20 @@
   let racks = $derived(site ? ws.racks.filter((r) => r.site_id === site.id) : []);
   let rack = $derived(racks.find((r) => r.id === rackId) ?? racks[0] ?? null);
   let unplaced = $derived(site ? ws.devices.filter((d) => d.site_id === site.id && d.rack_id == null) : []);
+  let unrackedGroups = $derived.by(() => {
+    const groups = new Map();
+    for (const d of unplaced) {
+      const loc = (d.location || '').trim();
+      const key = loc ? `loc:${loc.toLowerCase()}` : '';
+      if (!groups.has(key)) groups.set(key, { key, label: loc || 'Unassigned', devices: [] });
+      groups.get(key).devices.push(d);
+    }
+    return [...groups.values()].sort((a, b) => {
+      if (a.key === '') return 1;
+      if (b.key === '') return -1;
+      return a.label.localeCompare(b.label);
+    });
+  });
   let device = $derived(ws.devices.find((d) => d.id === deviceId) ?? null);
 
   function selectSite(id) {
@@ -100,6 +115,7 @@
       name: '',
       role: '',
       category: 'server',
+      location: '',
       make: '',
       model: '',
       u_height: 1,
@@ -243,7 +259,7 @@
 
   async function deleteRack() {
     if (!rack) return;
-    if (!confirm(`Delete rack "${rack.name}"? Devices on it become unplaced.`)) return;
+    if (!confirm(`Delete rack "${rack.name}"? Devices on it become unracked.`)) return;
     busy = true;
     try {
       await command('rack.delete', { id: rack.id });
@@ -291,7 +307,7 @@
     try {
       const d = ws.devices.find((x) => x.id === devId);
       await command('device.unplace', { id: devId });
-      notify(`${d?.name || 'Device'} moved to unplaced`);
+      notify(`${d?.name || 'Device'} moved to unracked`);
     } catch (err) {
       notify(err.message || 'Could not unplace device', 'error');
     }
@@ -399,7 +415,7 @@
         ondrop={handleTrayDrop}
       >
          <div class="card-head">
-           <span class="section-title">Unplaced</span>
+           <span class="section-title">Unracked</span>
            <span class="row tight edit-only">
              <button class="btn ghost sm" onclick={triggerImportDevice} disabled={busy || importBusy}>
                {importBusy ? 'Importing…' : 'Import'}
@@ -417,40 +433,49 @@
            />
          </div>
         <div class="tray">
-          {#each unplaced as d (d.id)}
-            <div
-              class="tray-item"
-              class:active={deviceId === d.id}
-              class:editable={!mobile}
-              role="button"
-              tabindex="0"
-              draggable={!mobile}
-              onclick={() => (deviceId = d.id)}
-              onkeydown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  deviceId = d.id;
-                }
-              }}
-              ondragstart={(e) => startTrayDrag(e, d)}
-              ondragend={() => (dragging = null)}
-            >
-              <span class="item-name">{d.name}</span>
-              <span class="small muted">{d.u_height}U{d.role ? ` · ${d.role}` : ''}</span>
-            </div>
-          {:else}
+          {#if unplaced.length === 0}
             <div class="empty">
               {#if trayOver}
-                Drop to unplace
+                Drop to unrack
               {:else}
                 {ws.devices.some((d) => d.site_id === site.id) ? 'All devices are racked.' : 'No devices yet.'}
               {/if}
             </div>
-          {/each}
+          {:else if trayOver}
+            <div class="empty">Drop to unrack</div>
+          {:else}
+            {#each unrackedGroups as group (group.key)}
+              {#if unrackedGroups.length > 1 || group.key !== ''}
+                <div class="tray-group-head">{group.label}</div>
+              {/if}
+              {#each group.devices as d (d.id)}
+                <div
+                  class="tray-item"
+                  class:active={deviceId === d.id}
+                  class:editable={!mobile}
+                  role="button"
+                  tabindex="0"
+                  draggable={!mobile}
+                  onclick={() => (deviceId = d.id)}
+                  onkeydown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      deviceId = d.id;
+                    }
+                  }}
+                  ondragstart={(e) => startTrayDrag(e, d)}
+                  ondragend={() => (dragging = null)}
+                >
+                  <span class="item-name">{d.name}</span>
+                  <span class="small muted">{d.role || d.category}</span>
+                </div>
+              {/each}
+            {/each}
+          {/if}
         </div>
         {#if unplaced.length > 0 && !mobile}
           <div class="tray-hint small muted">
-            {#if trayOver}Drop to unplace{:else}Drag onto the rack, or click to inspect.{/if}
+            {#if trayOver}Drop to unrack{:else}Drag onto the rack, or click to inspect.{/if}
           </div>
         {/if}
       </div>
@@ -524,7 +549,7 @@
         {/key}
       {:else}
         <div class="card hint-card">
-          <p class="small muted">Select a device in the rack or tray to inspect it.</p>
+          <p class="small muted">Select a device in the rack or unracked list to inspect it.</p>
         </div>
       {/if}
     </div>
@@ -648,23 +673,23 @@
           <input class="input" bind:value={deviceForm.model} />
         </label>
       </div>
-      <div class="grid-2">
-        <label class="field">
-          <span>Height (U)</span>
-          <input class="input" type="number" min="1" max="60" bind:value={deviceForm.u_height} />
-        </label>
-        <label class="field">
-          <span>Mount face</span>
-          <select class="input" bind:value={deviceForm.mount_face}>
-            {#each MOUNT_FACES as f (f)}<option value={f}>{f}</option>{/each}
-          </select>
-        </label>
-      </div>
+      <label class="field">
+        <span>Location</span>
+        <input
+          class="input"
+          bind:value={deviceForm.location}
+          placeholder="e.g. Attic, Second floor, Desk"
+          maxlength="120"
+        />
+        <span class="small muted">Where this device lives. Leave blank for unassigned.</span>
+      </label>
       <label class="field">
         <span>Notes</span>
         <textarea class="input" rows="2" bind:value={deviceForm.notes}></textarea>
       </label>
-      <p class="small muted">Added as unplaced in {site?.name}. Drag it into the rack afterwards.</p>
+      <p class="small muted">
+        Added as unracked in {site?.name}. Cable it as-is, or drag it into the rack afterwards.
+      </p>
       <div class="modal-foot">
         <button class="btn" type="button" onclick={closeModal}>Cancel</button>
         <button class="btn primary" type="submit" disabled={busy}>Add device</button>
@@ -778,6 +803,20 @@
     align-items: flex-start;
     flex-direction: column;
     gap: 1px;
+  }
+
+  .tray-group-head {
+    padding: 8px 12px 4px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--muted);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .tray-group-head:not(:first-child) {
+    border-top: 1px solid var(--border);
   }
 
   .list-item:last-child,

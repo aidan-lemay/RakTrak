@@ -6,7 +6,7 @@ Self-hosted homelab visualizer: rack elevations, physical ports and virtual inte
 
 ## Feature overview
 
-- **Racks & devices** — multiple sites (home, off-site, cloud, colo), multiple racks per site, front/rear elevation, U1 at the bottom. Drag devices into a rack, between U positions, or out to the Unplaced tray. Dropping onto occupied same-face space pushes conflicting devices down (cascade, atomic, ghost preview); front/rear conflicts are tracked separately. Unplaced devices live in a tray. Blank faceplates/spacers occupy rack space with quick Add blank (no ports or bays).
+- **Racks & devices** — multiple sites (home, off-site, cloud, colo), multiple racks per site, front/rear elevation, U1 at the bottom. Drag devices into a rack, between U positions, or out to the Unracked tray. Dropping onto occupied same-face space pushes conflicting devices down (cascade, atomic, ghost preview); front/rear conflicts are tracked separately. Unracked devices live in a tray grouped by optional location labels (e.g. Attic, Second floor); they support ports, virtual interfaces, storage, and connections without needing a rack. Placing a device into a rack clears its location. Blank faceplates/spacers occupy rack space with quick Add blank (no ports or bays).
 - **Schematic faceplates** — switches render port grids, storage devices render bay grids, spacers render hatched blanks, and connected ports/bays are highlighted directly in the rack view.
 - **KVM & consoles** — `kvm drawer` and `ip-kvm` device categories, KVM/VGA/DVI/PS2/console port kinds, and inspector presets for a local console port or 4 IP-KVM target ports. Map devices with normal connections.
 - **Ports & virtual interfaces** — bulk-add physical ports (`eth1..eth24`), pass-through patch ports (front + rear paired interfaces with a connection on each side), or virtual interfaces (WireGuard, Tailscale, ZeroTier, VXLAN, bridges, veth, …) with an optional address/CIDR. Physical ports accept one connection per interface; virtual interfaces accept many.
@@ -15,7 +15,7 @@ Self-hosted homelab visualizer: rack elevations, physical ports and virtual inte
 - **Templates & config files** — snapshot-based templates for devices, racks (including mounted devices and internal connections), bay sections, and pools (including vdev layouts), with JSON download/upload. Per-device config JSON exports/imports interfaces, bay sections, drives, pools, and vdevs with merge/replace options. Instances never link back to templates.
 - **Public sharing** — read-only links for a site, rack, device, or template; works logged out. Notes, interface addresses, and drive serials are hidden by default and can be toggled per share. Revoke, restore, rotate, or add an expiry date. Connections leaving the shared scope show only as “External”, never the peer's name.
 - **Auth** — email/password signup and login, scrypt password hashes, DB-backed httpOnly sessions, login throttling, per-account private inventory. Explicit first-run bootstrap (see below). No outbound email.
-- **Backup** — account JSON export/import in Settings (v2 format includes pool vdevs; v1 imports still accepted; shares excluded) plus copying the SQLite data volume.
+- **Backup** — account JSON export/import in Settings (v3 format includes pool vdevs and unracked device locations; v1/v2 imports still accepted; shares excluded) plus copying the SQLite data volume.
 - **Mobile** — read-only viewer below 768px: rack elevations, device details, storage, connections, templates, and public pages stay viewable; editing affordances are hidden. Desktop-first editing.
 - **Demo data** — “Load sample homelab” in Settings adds a 12U rack, NAS pool, switch/router/patch cabling, and a cloud VPS joined by WireGuard.
 
@@ -235,7 +235,7 @@ Single container, no external services. Put it behind your reverse proxy for TLS
 ## Data, backup, and recovery
 
 - Everything lives in the `/data` volume: `raktrak.db` (WAL mode) and its sidecars.
-- **Settings → Backup** exports/imports JSON for the signed-in account (v2; v1 files are still accepted, with default vdevs created for pools). Imports replace that account's sites, racks, devices, interfaces, storage, vdevs, templates, and share links; share links are not exported.
+- **Settings → Backup** exports/imports JSON for the signed-in account (v3; v1/v2 files are still accepted, with default vdevs created for pools and device locations starting empty). Imports replace that account's sites, racks, devices, interfaces, storage, vdevs, templates, and share links; share links are not exported.
 - **Device config files** (Device inspector → Export config / Import config, and Racks tray → Import for a new device) carry interfaces, bay sections, drives, pools, and vdevs in a versioned `raktrak-device-config` JSON file. Merge is the default; Replace interfaces/bays is opt-in and serial conflicts are skipped unless clearing serials is enabled.
 - **Forgot password** (requires server/data access):
 

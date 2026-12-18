@@ -66,6 +66,12 @@
     return `${i.label} · ${i.kind}${i.pair_id != null ? ` (${i.face})` : ''}${i.medium === 'virtual' ? ' (virtual)' : ''}`;
   }
 
+  function deviceOptionLabel(device) {
+    if (!device) return 'Unknown device';
+    const where = device.location || '';
+    return `${device.name}${where ? ` · ${where}` : ''}`;
+  }
+
   function grouped(list) {
     const groups = [];
     const index = new Map();
@@ -170,7 +176,7 @@
       <select class="input" bind:value={aId} onchange={onAChange} required>
         <option value={0}>Select interface…</option>
         {#each groupsA as g (g.device?.id ?? 'x')}
-          <optgroup label={g.device?.name || 'Unknown device'}>
+          <optgroup label={deviceOptionLabel(g.device)}>
             {#each g.items as i (i.id)}
               <option value={i.id}>{ifaceOptionLabel(i)}</option>
             {/each}
@@ -189,7 +195,7 @@
         <select class="input" bind:value={bId} required>
           <option value={0}>Select interface…</option>
           {#each groupsB as g (g.device?.id ?? 'x')}
-            <optgroup label={g.device?.name || 'Unknown device'}>
+            <optgroup label={deviceOptionLabel(g.device)}>
               {#each g.items as i (i.id)}
                 <option value={i.id}>{ifaceOptionLabel(i)}</option>
               {/each}

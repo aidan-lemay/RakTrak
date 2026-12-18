@@ -32,11 +32,14 @@
     if (!iface) return { device: null, iface: null, site: null, text: 'Unknown' };
     const device = deviceById.get(iface.device_id) || null;
     const site = device ? siteById.get(device.site_id) || null : null;
+    const rack = device?.rack_id != null ? ws.racks.find((r) => r.id === device.rack_id) : null;
+    const where = device?.rack_id != null ? rack?.name || '' : device?.location || '';
     return {
       device,
       iface,
       site,
-      text: `${device?.name || 'Device'} · ${iface.label}${iface.pair_id != null ? ` (${iface.face})` : ''}`
+      label: `${device?.name || 'Device'}${where ? ` (${where})` : ''}`,
+      text: `${device?.name || 'Device'}${where ? ` (${where})` : ''} · ${iface.label}${iface.pair_id != null ? ` (${iface.face})` : ''}`
     };
   }
 
@@ -154,7 +157,7 @@
               <tr>
                 <td>
                   <div class="ep">
-                    <span class="ep-dev">{a.device?.name || 'Device'}</span>
+                    <span class="ep-dev">{a.label || 'Device'}</span>
                     <span class="mono muted">{a.iface?.label || '—'}{#if a.iface?.pair_id != null} ({a.iface.face}){/if}</span>
                     {#if a.site}<span class="badge">{a.site.name}</span>{/if}
                   </div>
@@ -178,7 +181,7 @@
                 <td>
                   {#if b}
                     <div class="ep">
-                      <span class="ep-dev">{b.device?.name || 'Device'}</span>
+                      <span class="ep-dev">{b.label || 'Device'}</span>
                       <span class="mono muted">{b.iface?.label || '—'}{#if b?.iface?.pair_id != null} ({b.iface.face}){/if}</span>
                       {#if b.site}<span class="badge">{b.site.name}</span>{/if}
                     </div>

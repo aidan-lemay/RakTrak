@@ -36,6 +36,7 @@ export interface Device {
   name: string;
   role: string;
   category: string;
+  location: string;
   make: string;
   model: string;
   status: string;
@@ -184,6 +185,7 @@ export const SITE_KINDS = ['home', 'remote', 'cloud', 'colo', 'other'] as const;
 export const DEVICE_CATEGORIES = [
   'server',
   'network',
+  'access point',
   'storage',
   'power',
   'patch panel',

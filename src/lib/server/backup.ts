@@ -60,7 +60,7 @@ export function exportBackup(userId: number): Record<string, unknown> {
   const ws = getWorkspace(userId);
   return {
     format: 'raktrak-backup',
-    version: 2,
+    version: 3,
     exported_at: new Date().toISOString(),
     sites: stripUser(ws.sites),
     racks: stripUser(ws.racks),
@@ -90,8 +90,8 @@ export function importBackup(userId: number, raw: unknown): Record<string, numbe
   }
   const data = raw as R;
   const version = int(data.version, 0);
-  if (data.format !== 'raktrak-backup' || (version !== 1 && version !== 2)) {
-    throw new CommandError('Unsupported backup file. Expected a RakTrak backup (version 1 or 2).');
+  if (data.format !== 'raktrak-backup' || (version !== 1 && version !== 2 && version !== 3)) {
+    throw new CommandError('Unsupported backup file. Expected a RakTrak backup (version 1, 2, or 3).');
   }
 
   const sites = list(data.sites, 'sites');
@@ -102,7 +102,7 @@ export function importBackup(userId: number, raw: unknown): Record<string, numbe
   const baySections = list(data.bay_sections, 'bay_sections');
   const bays = list(data.bays, 'bays');
   const dryPools = list(data.pools, 'pools');
-  const poolVdevs = version === 2 ? list(data.pool_vdevs, 'pool_vdevs') : [];
+  const poolVdevs = version >= 2 ? list(data.pool_vdevs, 'pool_vdevs') : [];
   const drives = list(data.drives, 'drives');
   const templates = list(data.templates, 'templates');
 
@@ -169,8 +169,8 @@ export function importBackup(userId: number, raw: unknown): Record<string, numbe
       const oldId = int(row.id, 0);
       const uStart = rackId ? int(row.u_start, 1, 1, 60) : null;
       const id = run(
-        `INSERT INTO devices(user_id, site_id, rack_id, u_start, u_height, mount_face, name, role, category, make, model, status, notes)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO devices(user_id, site_id, rack_id, u_start, u_height, mount_face, name, role, category, make, model, status, notes, location)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           userId,
           siteId,
@@ -184,7 +184,8 @@ export function importBackup(userId: number, raw: unknown): Record<string, numbe
           str(row.make, '', 120),
           str(row.model, '', 120),
           pick(row.status, DEVICE_STATUSES, 'installed'),
-          str(row.notes, '', 5000)
+          str(row.notes, '', 5000),
+          version >= 3 && rackId == null ? str(row.location, '', 120).trim() : ''
         ]
       ).id;
       if (oldId) deviceMap.set(oldId, id);

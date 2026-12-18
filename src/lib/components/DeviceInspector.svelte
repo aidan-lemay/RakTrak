@@ -71,6 +71,7 @@
       name: device.name,
       role: device.role,
       category: device.category,
+      location: device.location || '',
       make: device.make,
       model: device.model,
       u_height: device.u_height,
@@ -197,7 +198,7 @@
   }
 
   function unplace() {
-    run(() => command('device.unplace', { id: device.id }), 'Moved to unplaced devices');
+    run(() => command('device.unplace', { id: device.id }), 'Moved to unracked devices');
   }
 
   async function duplicate() {
@@ -490,11 +491,11 @@
         {#if currentRack}
           {currentRack.name} · U{device.u_start}–U{(device.u_start ?? 1) + device.u_height - 1}
         {:else}
-          Unplaced · {site?.name || 'Site'}
+          Unracked · {site?.name || 'Site'}{#if device.location} · {device.location}{/if}
         {/if}
       </div>
     </div>
-    <span class="badge">{device.u_height}U</span>
+    {#if !unplaced}<span class="badge">{device.u_height}U</span>{/if}
   </div>
 
   <div class="tabs">
@@ -539,18 +540,32 @@
           <input class="input" bind:value={draft.model} disabled={busy} />
         </label>
       </div>
-      <div class="grid-2">
+      {#if unplaced}
         <label class="field">
-          <span>Height (U)</span>
-          <input class="input" type="number" min="1" max="60" bind:value={draft.u_height} disabled={busy} />
+          <span>Location</span>
+          <input
+            class="input"
+            bind:value={draft.location}
+            placeholder="e.g. Attic, Second floor, Desk"
+            maxlength="120"
+            disabled={busy}
+          />
+          <span class="small muted">Where this non-racked device lives. Optional.</span>
         </label>
-        <label class="field">
-          <span>Mount face</span>
-          <select class="input" bind:value={draft.mount_face} disabled={busy}>
-            {#each MOUNT_FACES as f (f)}<option value={f}>{f}</option>{/each}
-          </select>
-        </label>
-      </div>
+      {:else}
+        <div class="grid-2">
+          <label class="field">
+            <span>Height (U)</span>
+            <input class="input" type="number" min="1" max="60" bind:value={draft.u_height} disabled={busy} />
+          </label>
+          <label class="field">
+            <span>Mount face</span>
+            <select class="input" bind:value={draft.mount_face} disabled={busy}>
+              {#each MOUNT_FACES as f (f)}<option value={f}>{f}</option>{/each}
+            </select>
+          </label>
+        </div>
+      {/if}
       <label class="field">
         <span>Notes</span>
         <textarea class="input" rows="3" bind:value={draft.notes} disabled={busy}></textarea>
@@ -587,7 +602,7 @@
             <input class="input sm u-input" type="number" min="1" max="60" bind:value={placeU} disabled={busy} aria-label="U position" />
             <button class="btn sm primary" onclick={place} disabled={busy}>Place</button>
             {#if !unplaced}
-              <button class="btn sm" onclick={unplace} disabled={busy}>Unplace</button>
+              <button class="btn sm" onclick={unplace} disabled={busy}>Unrack</button>
             {/if}
           </div>
           <p class="small muted">Or drag the device in the rack elevation.</p>
@@ -597,6 +612,10 @@
       <div class="kv">
         <dt>Site</dt>
         <dd>{site?.name || '—'}</dd>
+        {#if unplaced}
+          <dt>Location</dt>
+          <dd>{device.location || 'Unassigned'}</dd>
+        {/if}
         <dt>Device ID</dt>
         <dd class="mono">#{device.id}</dd>
       </div>

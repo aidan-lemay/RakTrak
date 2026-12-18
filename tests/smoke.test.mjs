@@ -245,6 +245,7 @@ async function main() {
       site_id: homeSite.id,
       name: 'extra-peer',
       category: 'server',
+      location: 'Attic',
       u_height: 1,
       mount_face: 'both',
       notes: 'OUT-OF-SCOPE-NOTE'
@@ -257,6 +258,28 @@ async function main() {
       notes: 'cloud'
     });
     await admin.cmdFail('device.place', { id: serverDev.id, rack_id: rackTiny.id, u_start: 4 }, 400);
+
+    // Unracked device locations: editable while unracked, cleared when placed in a rack.
+    const locDev = await admin.cmd('device.create', {
+      site_id: homeSite.id,
+      name: 'attic-switch',
+      category: 'network',
+      location: 'Attic'
+    });
+    let locWs = await admin.exportData();
+    assert.equal(locWs.devices.find((d) => d.id === locDev.id).location, 'Attic');
+    await admin.cmd('device.update', { id: locDev.id, name: 'attic-switch', category: 'network', location: 'Attic loft' });
+    locWs = await admin.exportData();
+    assert.equal(locWs.devices.find((d) => d.id === locDev.id).location, 'Attic loft');
+    await admin.cmd('device.place', { id: locDev.id, rack_id: rackTiny.id, u_start: 1 });
+    locWs = await admin.exportData();
+    const placedLoc = locWs.devices.find((d) => d.id === locDev.id);
+    assert.equal(placedLoc.rack_id, rackTiny.id);
+    assert.equal(placedLoc.location, '');
+    await admin.cmd('device.unplace', { id: locDev.id });
+    locWs = await admin.exportData();
+    assert.equal(locWs.devices.find((d) => d.id === locDev.id).location, '');
+    await admin.cmd('device.delete', { id: locDev.id });
 
     // Cascade placement: dragged device takes slot and pushes same-face devices down.
     const rackCascade = await admin.cmd('rack.create', { site_id: homeSite.id, name: 'Cascade Rack', u_height: 6 });
@@ -835,6 +858,7 @@ async function main() {
     const pubSite = await pub.page(`/s/${shareSite.token}`);
     assert.equal(pubSite.status, 200);
     assert.ok(pubSite.body.includes('Home'));
+    assert.ok(pubSite.body.includes('Attic')); // unracked devices grouped by location
     assert.ok(!pubSite.body.includes('vps-1')); // belongs to another site
 
     const shareTpl = await admin.cmd('share.create', { resource_type: 'template', resource_id: rackTpl.id });
@@ -847,15 +871,20 @@ async function main() {
       const page = await admin.page(route);
       assert.equal(page.status, 200, `${route} returned ${page.status}`);
     }
-    assert.ok((await admin.page('/connections')).body.includes('server uplink'));
+    const connectionsPage = await admin.page('/connections');
+    assert.ok(connectionsPage.body.includes('server uplink'));
+    assert.ok(connectionsPage.body.includes('extra-peer (Attic)'));
     assert.ok((await admin.page('/storage')).body.includes('disk-1'));
+    const racksPageWithLocation = await admin.page('/racks');
+    assert.ok(racksPageWithLocation.body.includes('Unracked'));
+    assert.ok(racksPageWithLocation.body.includes('Attic'));
     assert.ok((await admin.page('/templates')).body.includes('Main Rack'));
     assert.ok((await admin.page('/shares')).body.includes(rotated.token));
 
     // Backup export/import round-trip after sharing.
     const backup = await admin.exportData();
     assert.equal(backup.format, 'raktrak-backup');
-    assert.equal(backup.version, 2);
+    assert.equal(backup.version, 3);
     const before = {
       sites: backup.sites.length,
       racks: backup.racks.length,
@@ -883,6 +912,7 @@ async function main() {
     const restoredPatchIfaces = restored.interfaces.filter((i) => i.device_id === restoredPatch.id);
     assert.equal(restoredPatchIfaces.filter((i) => i.label === 'P1-patched').length, 2);
     assert.equal(restoredPatchIfaces.find((i) => i.id === restoredPatchIfaces[0].pair_id).pair_id, restoredPatchIfaces[0].id);
+    assert.equal(restored.devices.find((d) => d.name === 'extra-peer').location, 'Attic');
     assert.equal((await admin.page('/shares')).body.includes('No public links yet.'), true);
     await admin.cmdFail('backup.import', { data: { format: 'nope' } }, 400);
     await admin.cmdFail('backup.import', { data: { format: 'raktrak-backup', version: 1 } }, 400);
@@ -965,6 +995,12 @@ async function main() {
     const v1PoolDrives = v1Ws.drives.filter((d) => d.pool_id != null);
     assert.ok(v1PoolDrives.length > 0);
     assert.ok(v1PoolDrives.every((d) => d.vdev_id != null));
+    // Backup v2 compatibility: accepts file but ignores the newer location field.
+    const v2Backup = { ...backup, version: 2 };
+    const v2Imported = await admin.cmd('backup.import', { data: v2Backup });
+    assert.equal(v2Imported.summary.devices, backup.devices.length);
+    const v2Ws = await admin.exportData();
+    assert.equal(v2Ws.devices.find((d) => d.name === 'extra-peer').location, '');
 
     // Sample data.
     const sample = await admin.cmd('sample.load');

@@ -45,14 +45,14 @@
     if (!otherId) return c.external_label || 'External';
     const other = ifaceById.get(otherId);
     const dev = other ? deviceById.get(other.device_id) : null;
-    return `${dev?.name || 'Device'} · ${other?.label || 'port'}${other?.pair_id != null ? ` (${other.face})` : ''}`;
+    return `${dev?.name || 'Device'}${dev?.location ? ` (${dev.location})` : ''} · ${other?.label || 'port'}${other?.pair_id != null ? ` (${other.face})` : ''}`;
   }
 
   function connectionEndpoint(ifaceId) {
     const iface = ifaceById.get(ifaceId);
     const dev = iface ? deviceById.get(iface.device_id) : null;
     return {
-      device: dev?.name || 'Device',
+      device: `${dev?.name || 'Device'}${dev?.location ? ` (${dev.location})` : ''}`,
       iface: `${iface?.label || 'port'}${iface?.pair_id != null ? ` (${iface.face})` : ''}`
     };
   }
@@ -63,9 +63,28 @@
 
   function devicePlacement(device) {
     const rack = (data.racks || []).find((r) => r.id === device.rack_id);
-    if (!rack || device.u_start == null) return null;
-    return `${rack.name} · U${device.u_start}–U${device.u_start + device.u_height - 1}`;
+    if (rack && device.u_start != null) {
+      return `${rack.name} · U${device.u_start}–U${device.u_start + device.u_height - 1}`;
+    }
+    if (device.rack_id == null) return `Unracked${device.location ? ` · ${device.location}` : ''}`;
+    return null;
   }
+
+  let deviceGroups = $derived.by(() => {
+    const list = data.devices || [];
+    if (data.type !== 'site') return [{ key: 'all', title: null, devices: list }];
+    const groups = new Map();
+    for (const d of list) {
+      const racked = d.rack_id != null;
+      const loc = (d.location || '').trim();
+      const key = racked ? '__racked' : loc ? `loc:${loc.toLowerCase()}` : '__unassigned';
+      const title = racked ? 'Racked' : loc || 'Unassigned';
+      const rank = racked ? 2 : loc ? 0 : 1;
+      if (!groups.has(key)) groups.set(key, { key, title, rank, devices: [] });
+      groups.get(key).devices.push(d);
+    }
+    return [...groups.values()].sort((a, b) => a.rank - b.rank || a.title.localeCompare(b.title));
+  });
 
   function templateKindLabel(kind) {
     const map = { device: 'Device', rack: 'Rack', bay_section: 'Bay section', pool: 'Pool' };
@@ -197,12 +216,23 @@
           <span class="badge">U{data.placement.u_start}–U{data.placement.u_start + data.placement.u_height - 1}</span>
         </div>
       </div>
+    {:else if data.type === 'device' && (data.devices || []).length > 0}
+      {@const sharedDevice = data.devices[0]}
+      <div class="card placement-card">
+        <span class="section-title">Placement</span>
+        <div class="row">
+          <span>Unracked</span>
+          {#if sharedDevice.location}<span class="badge">{sharedDevice.location}</span>{/if}
+        </div>
+      </div>
     {/if}
 
     {#if (data.devices || []).length > 0}
       <section class="stack">
         <h2>Devices</h2>
-        {#each data.devices || [] as d (d.id)}
+        {#each deviceGroups as group (group.key)}
+          {#if group.title}<h3 class="group-title">{group.title}</h3>{/if}
+          {#each group.devices as d (d.id)}
           {@const sections = deviceSections(d.id)}
           {@const ifaces = deviceInterfaces(d.id)}
           {@const physical = ifaces.filter((i) => i.medium === 'physical')}
@@ -278,6 +308,7 @@
               </div>
             {/each}
           </div>
+          {/each}
         {/each}
       </section>
     {/if}
@@ -446,6 +477,13 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
+  }
+
+  .group-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--muted);
+    margin: 6px 0 0;
   }
 
   .dev-title {
