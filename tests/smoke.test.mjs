@@ -314,6 +314,39 @@ async function main() {
     await admin.cmd('device.unplace', { id: cascadeBottom.id });
     await admin.cmd('device.unplace', { id: cascadeRear.id });
 
+    // KVM drawer and IP-KVM device categories with KVM/console port kinds.
+    const kvmDrawer = await admin.cmd('device.create', {
+      site_id: homeSite.id,
+      name: 'kvm-drawer',
+      category: 'kvm drawer',
+      u_height: 1
+    });
+    await admin.cmd('interface.create', {
+      device_id: kvmDrawer.id,
+      label: 'console',
+      kind: 'console',
+      face: 'front'
+    });
+    const ipKvm = await admin.cmd('device.create', {
+      site_id: homeSite.id,
+      name: 'ip-kvm',
+      category: 'ip-kvm',
+      u_height: 1
+    });
+    await admin.cmd('interface.bulkCreate', {
+      device_id: ipKvm.id,
+      prefix: 'KVM',
+      start: 1,
+      count: 4,
+      kind: 'kvm',
+      face: 'front',
+      group_name: 'Targets'
+    });
+    const kvmWs = await admin.exportData();
+    assert.equal(kvmWs.devices.find((d) => d.id === kvmDrawer.id).category, 'kvm drawer');
+    assert.equal(kvmWs.devices.find((d) => d.id === ipKvm.id).category, 'ip-kvm');
+    assert.equal(kvmWs.interfaces.filter((i) => i.device_id === ipKvm.id && i.kind === 'kvm').length, 4);
+
     // Blank faceplates occupy space and reject ports/bays.
     const blank = await admin.cmd('spacer.create', {
       rack_id: rackCascade.id,

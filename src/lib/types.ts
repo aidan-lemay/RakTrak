@@ -180,6 +180,8 @@ export const DEVICE_CATEGORIES = [
   'desktop',
   'virtual',
   'spacer',
+  'kvm drawer',
+  'ip-kvm',
   'other'
 ] as const;
 export const MOUNT_FACES = ['front', 'rear', 'both'] as const;
@@ -195,6 +197,10 @@ export const PORT_KINDS = [
   'usb-c',
   'hdmi',
   'displayport',
+  'vga',
+  'dvi',
+  'ps2',
+  'kvm',
   'console',
   'power',
   'rca',

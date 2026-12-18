@@ -16,6 +16,8 @@
   let { device, ws, onnotify = () => {}, ondelete = () => {}, onselect = () => {} } = $props();
 
   let isSpacer = $derived(device.category === 'spacer');
+  let isKvmDrawer = $derived(device.category === 'kvm drawer');
+  let isIpKvm = $derived(device.category === 'ip-kvm');
   let tabs = $derived([
     { key: 'overview', label: 'Overview' },
     ...(isSpacer
@@ -317,6 +319,40 @@
     showBayForm = false;
   }
 
+  async function addKvmPreset() {
+    if (isKvmDrawer) {
+      await run(
+        () =>
+          command('interface.create', {
+            device_id: device.id,
+            label: 'console',
+            medium: 'physical',
+            kind: 'console',
+            group_name: 'Local console',
+            face: 'front',
+            position: 1
+          }),
+        'Local console port added'
+      );
+      return;
+    }
+    if (isIpKvm) {
+      await run(
+        () =>
+          command('interface.bulkCreate', {
+            device_id: device.id,
+            prefix: 'KVM',
+            start: 1,
+            count: 4,
+            kind: 'kvm',
+            face: 'front',
+            group_name: 'Targets'
+          }),
+        '4 KVM target ports added'
+      );
+    }
+  }
+
   async function deleteBaySection(section) {
     if (!confirm(`Delete "${section.name}"? Drives in these bays leave the bays (pool members become missing).`)) return;
     await run(() => command('baySection.delete', { id: section.id }), 'Bay section deleted');
@@ -585,6 +621,21 @@
         <span class="section-title">Physical ports</span>
         <button class="btn ghost sm edit-only" onclick={() => (showBulk = !showBulk)} disabled={busy}>Add ports</button>
       </div>
+
+      {#if isKvmDrawer || isIpKvm}
+        <div class="subform stack-sm edit-only">
+          <span class="small muted">
+            {isKvmDrawer
+              ? 'KVM drawer: add a local console port, then cable it to the KVM switch console port.'
+              : 'IP-KVM: add target ports (KVM1..KVM4), then connect each target to a server KVM/console port.'}
+          </span>
+          <div class="row">
+            <button class="btn sm" type="button" onclick={addKvmPreset} disabled={busy}>
+              {isKvmDrawer ? 'Add local console port' : 'Add 4 KVM target ports'}
+            </button>
+          </div>
+        </div>
+      {/if}
 
       {#if showBulk}
         <form class="subform stack-sm edit-only" onsubmit={addBulkPorts}>
