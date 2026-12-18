@@ -213,7 +213,7 @@ export function getPublicShare(token: string): Record<string, unknown> | null {
   const areas = [...new Map(areaRows.map((a) => [a.id, a])).values()];
 
   const areaIds = areas.map((a) => a.id);
-  if (areaIds.length) {
+  if (share.resource_type === 'site' && areaIds.length) {
     driveRows.push(
       ...all<Drive>(
         `SELECT * FROM drives WHERE user_id = ? AND bay_id IS NULL AND area_id IN (${inList(areaIds)}) ORDER BY id`,

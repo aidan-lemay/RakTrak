@@ -934,6 +934,17 @@ async function main() {
     assert.ok(pubSite.body.includes('Spare drawer'));
     assert.ok(pubSite.body.includes('cold-spare'));
     assert.ok(!pubSite.body.includes('vps-1')); // belongs to another site
+    const drawerRack = await admin.cmd('rack.create', {
+      site_id: homeSite.id,
+      area_id: drawerArea.id,
+      name: 'Drawer Rack',
+      u_height: 4
+    });
+    const shareDrawerRack = await admin.cmd('share.create', { resource_type: 'rack', resource_id: drawerRack.id });
+    const pubDrawerRack = await pub.page(`/s/${shareDrawerRack.token}`);
+    assert.equal(pubDrawerRack.status, 200);
+    assert.ok(pubDrawerRack.body.includes('Drawer Rack'));
+    assert.ok(!pubDrawerRack.body.includes('cold-spare'));
 
     const shareTpl = await admin.cmd('share.create', { resource_type: 'template', resource_id: rackTpl.id });
     const pubTpl = await pub.page(`/s/${shareTpl.token}`);
