@@ -46,6 +46,7 @@ export interface Device {
 export interface NetInterface {
   id: number;
   device_id: number;
+  pair_id: number | null;
   label: string;
   medium: 'physical' | 'virtual';
   kind: string;

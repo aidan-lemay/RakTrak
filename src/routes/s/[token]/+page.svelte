@@ -44,13 +44,16 @@
     if (!otherId) return c.external_label || 'External';
     const other = ifaceById.get(otherId);
     const dev = other ? deviceById.get(other.device_id) : null;
-    return `${dev?.name || 'Device'} · ${other?.label || 'port'}`;
+    return `${dev?.name || 'Device'} · ${other?.label || 'port'}${other?.pair_id != null ? ` (${other.face})` : ''}`;
   }
 
   function connectionEndpoint(ifaceId) {
     const iface = ifaceById.get(ifaceId);
     const dev = iface ? deviceById.get(iface.device_id) : null;
-    return { device: dev?.name || 'Device', iface: iface?.label || 'port' };
+    return {
+      device: dev?.name || 'Device',
+      iface: `${iface?.label || 'port'}${iface?.pair_id != null ? ` (${iface.face})` : ''}`
+    };
   }
 
   function rackSiteName(rack) {
@@ -229,7 +232,7 @@
                 {#each physical as i (i.id)}
                   <div class="iface-line">
                     <span class="mono strong">{i.label}</span>
-                    <span class="small muted">{i.kind}{i.speed ? ` · ${i.speed}` : ''} · {i.face}{i.address ? ` · ${i.address}` : ''}</span>
+                    <span class="small muted">{i.kind}{i.speed ? ` · ${i.speed}` : ''} · {i.face}{i.pair_id != null ? ' · pass-through' : ''}{i.address ? ` · ${i.address}` : ''}</span>
                     {#each connectionsFor(i.id) as c (c.id)}
                       <span class="badge accent">→ {peerText(c, i.id)}</span>
                     {/each}

@@ -62,6 +62,10 @@
   );
   let eligibleForB = $derived(eligibleForA.filter((i) => i.id !== aId));
 
+  function ifaceOptionLabel(i) {
+    return `${i.label} · ${i.kind}${i.pair_id != null ? ` (${i.face})` : ''}${i.medium === 'virtual' ? ' (virtual)' : ''}`;
+  }
+
   function grouped(list) {
     const groups = [];
     const index = new Map();
@@ -168,7 +172,7 @@
         {#each groupsA as g (g.device?.id ?? 'x')}
           <optgroup label={g.device?.name || 'Unknown device'}>
             {#each g.items as i (i.id)}
-              <option value={i.id}>{i.label} · {i.kind}{i.medium === 'virtual' ? ' (virtual)' : ''}</option>
+              <option value={i.id}>{ifaceOptionLabel(i)}</option>
             {/each}
           </optgroup>
         {/each}
@@ -187,7 +191,7 @@
           {#each groupsB as g (g.device?.id ?? 'x')}
             <optgroup label={g.device?.name || 'Unknown device'}>
               {#each g.items as i (i.id)}
-                <option value={i.id}>{i.label} · {i.kind}{i.medium === 'virtual' ? ' (virtual)' : ''}</option>
+                <option value={i.id}>{ifaceOptionLabel(i)}</option>
               {/each}
             </optgroup>
           {/each}

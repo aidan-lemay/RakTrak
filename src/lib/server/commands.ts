@@ -138,12 +138,18 @@ function ownedConnection(userId: number, id: number): Connection {
   return row;
 }
 
-function assertUniqueLabel(deviceId: number, label: string, excludeId?: number): void {
+function assertUniqueLabel(deviceId: number, label: string, excludeIds: number[] = []): void {
+  const ids = excludeIds.length ? excludeIds : [0];
+  const placeholders = ids.map(() => '?').join(',');
   const row = get<{ id: number }>(
-    'SELECT id FROM interfaces WHERE device_id = ? AND lower(label) = lower(?) AND id <> ?',
-    [deviceId, label, excludeId ?? 0]
+    `SELECT id FROM interfaces WHERE device_id = ? AND lower(label) = lower(?) AND id NOT IN (${placeholders})`,
+    [deviceId, label, ...ids]
   );
   if (row) throw new CommandError(`An interface labelled "${label}" already exists on this device`);
+}
+
+function readPassthroughPair(payload: Record<string, unknown>): boolean {
+  return asBool(payload.passthrough);
 }
 
 function readConnectionInput(
@@ -682,16 +688,27 @@ export function dispatch(
             device.notes
           ]
         ).id;
-        const interfaces = all<{ label: string; medium: string; kind: string; group_name: string; speed: string; face: string; position: number; notes: string; sort_order: number }>(
+        const interfaces = all<NetInterface>(
           'SELECT * FROM interfaces WHERE device_id = ? ORDER BY sort_order, id',
           [id]
         );
+        const ifaceMap = new Map<number, number>();
         for (const i of interfaces) {
-          run(
+          const newIfaceId = run(
             `INSERT INTO interfaces(device_id, label, medium, kind, group_name, speed, face, position, address, notes, sort_order)
              VALUES(?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)`,
             [newDeviceId, i.label, i.medium, i.kind, i.group_name, i.speed, i.face, i.position, i.notes, i.sort_order]
-          );
+          ).id;
+          ifaceMap.set(i.id, newIfaceId);
+        }
+        for (const i of interfaces) {
+          if (i.pair_id != null) {
+            const newPairId = ifaceMap.get(i.pair_id);
+            const newSelfId = ifaceMap.get(i.id);
+            if (newPairId != null && newSelfId != null) {
+              run('UPDATE interfaces SET pair_id = ? WHERE id = ?', [newPairId, newSelfId]);
+            }
+          }
         }
         const sections = all<BaySection>('SELECT * FROM bay_sections WHERE device_id = ? ORDER BY sort_order, id', [id]);
         for (const s of sections) {
@@ -733,6 +750,10 @@ export function dispatch(
       const label = asRequiredStr(payload.label, 'label', 60);
       assertUniqueLabel(deviceId, label);
       const medium = asEnum(payload.medium ?? 'physical', 'medium', ['physical', 'virtual'] as const);
+      const passthrough = readPassthroughPair(payload);
+      if (passthrough && medium !== 'physical') {
+        throw new CommandError('Passthrough ports must be physical');
+      }
       const kind = asRequiredStr(payload.kind ?? (medium === 'virtual' ? 'wireguard' : 'rj45'), 'kind', 40);
       const groupName = asStr(payload.group_name ?? '', 'group', 80);
       const speed = asStr(payload.speed ?? '', 'speed', 40);
@@ -741,6 +762,24 @@ export function dispatch(
       const address = asStr(payload.address ?? '', 'address', 120);
       const notes = asStr(payload.notes ?? '', 'notes', 2000);
       const maxOrder = get<{ m: number | null }>('SELECT MAX(sort_order) AS m FROM interfaces WHERE device_id = ?', [deviceId])?.m ?? 0;
+      if (passthrough) {
+        const ids = tx(() => {
+          const frontId = run(
+            `INSERT INTO interfaces(device_id, label, medium, kind, group_name, speed, face, position, address, notes, sort_order)
+             VALUES(?, ?, 'physical', ?, ?, ?, 'front', ?, '', ?, ?)`,
+            [deviceId, label, kind, groupName, speed, position, notes, maxOrder + 1]
+          ).id;
+          const rearId = run(
+            `INSERT INTO interfaces(device_id, label, medium, kind, group_name, speed, face, position, address, notes, sort_order)
+             VALUES(?, ?, 'physical', ?, ?, ?, 'rear', ?, '', ?, ?)`,
+            [deviceId, label, kind, groupName, speed, position, notes, maxOrder + 2]
+          ).id;
+          run('UPDATE interfaces SET pair_id = ? WHERE id = ?', [rearId, frontId]);
+          run('UPDATE interfaces SET pair_id = ? WHERE id = ?', [frontId, rearId]);
+          return { frontId, rearId };
+        });
+        return { data: { id: ids.frontId, pair_id: ids.rearId } };
+      }
       const id = run(
         `INSERT INTO interfaces(device_id, label, medium, kind, group_name, speed, face, position, address, notes, sort_order)
          VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -755,11 +794,12 @@ export function dispatch(
       if (targetDevice.category === 'spacer') throw new CommandError('Blank faceplates have no ports');
       const prefix = asStr(payload.prefix ?? '', 'prefix', 40);
       const start = asInt(payload.start ?? 1, 'start number', 0, 9999);
-      const count = asInt(payload.count ?? 1, 'count', 1, 96);
+      const count = asInt(payload.count ?? 1, 'count', 1, 48);
       const kind = asRequiredStr(payload.kind ?? 'rj45', 'port kind', 40);
       const speed = asStr(payload.speed ?? '', 'speed', 40);
       const face = asEnum(payload.face ?? 'front', 'face', ['front', 'rear'] as const);
       const groupName = asStr(payload.group_name ?? '', 'group', 80);
+      const passthrough = readPassthroughPair(payload);
       const labels = Array.from({ length: count }, (_, i) => `${prefix}${start + i}`);
       const existing = all<{ label: string }>('SELECT label FROM interfaces WHERE device_id = ?', [deviceId]);
       const seen = new Set(existing.map((e) => e.label.toLowerCase()));
@@ -770,45 +810,76 @@ export function dispatch(
       }
       const maxOrder = get<{ m: number | null }>('SELECT MAX(sort_order) AS m FROM interfaces WHERE device_id = ?', [deviceId])?.m ?? 0;
       tx(() => {
+        let order = maxOrder;
         labels.forEach((label, i) => {
-          run(
-            `INSERT INTO interfaces(device_id, label, medium, kind, group_name, speed, face, position, address, notes, sort_order)
-             VALUES(?, ?, 'physical', ?, ?, ?, ?, ?, '', '', ?)`,
-            [deviceId, label, kind, groupName, speed, face, Math.min(999, start + i), maxOrder + i + 1]
-          );
+          const position = Math.min(999, start + i);
+          if (passthrough) {
+            order += 1;
+            const frontId = run(
+              `INSERT INTO interfaces(device_id, label, medium, kind, group_name, speed, face, position, address, notes, sort_order)
+               VALUES(?, ?, 'physical', ?, ?, ?, 'front', ?, '', '', ?)`,
+              [deviceId, label, kind, groupName, speed, position, order]
+            ).id;
+            order += 1;
+            const rearId = run(
+              `INSERT INTO interfaces(device_id, label, medium, kind, group_name, speed, face, position, address, notes, sort_order)
+               VALUES(?, ?, 'physical', ?, ?, ?, 'rear', ?, '', '', ?)`,
+              [deviceId, label, kind, groupName, speed, position, order]
+            ).id;
+            run('UPDATE interfaces SET pair_id = ? WHERE id = ?', [rearId, frontId]);
+            run('UPDATE interfaces SET pair_id = ? WHERE id = ?', [frontId, rearId]);
+          } else {
+            order += 1;
+            run(
+              `INSERT INTO interfaces(device_id, label, medium, kind, group_name, speed, face, position, address, notes, sort_order)
+               VALUES(?, ?, 'physical', ?, ?, ?, ?, ?, '', '', ?)`,
+              [deviceId, label, kind, groupName, speed, face, position, order]
+            );
+          }
         });
       });
-      return { data: { count } };
+      return { data: { count, passthrough } };
     }
     case 'interface.update': {
       const user = requireUser(ctx);
       const id = asInt(payload.id, 'interface id');
       const iface = ownedInterface(user.id, id);
+      const pairTwin = iface.pair_id != null ? ownedInterface(user.id, iface.pair_id) : null;
       const label = asRequiredStr(payload.label, 'label', 60);
-      assertUniqueLabel(iface.device_id, label, id);
+      assertUniqueLabel(iface.device_id, label, [id, ...(iface.pair_id != null ? [iface.pair_id] : [])]);
       const kind = asRequiredStr(payload.kind ?? iface.kind, 'kind', 40);
       const groupName = asStr(payload.group_name ?? '', 'group', 80);
       const speed = asStr(payload.speed ?? '', 'speed', 40);
       const address = asStr(payload.address ?? '', 'address', 120);
       const notes = asStr(payload.notes ?? '', 'notes', 2000);
       const face =
-        iface.medium === 'physical'
+        iface.medium === 'physical' && !pairTwin
           ? asEnum(payload.face ?? iface.face, 'face', ['front', 'rear'] as const)
-          : 'front';
+          : iface.face;
       const position =
         iface.medium === 'physical' ? asInt(payload.position ?? iface.position, 'position', 0, 999) : 0;
-      run(
-        `UPDATE interfaces SET label = ?, kind = ?, group_name = ?, speed = ?, face = ?, position = ?,
-         address = ?, notes = ? WHERE id = ?`,
-        [label, kind, groupName, speed, face, position, address, notes, id]
-      );
+      tx(() => {
+        run(
+          `UPDATE interfaces SET label = ?, kind = ?, group_name = ?, speed = ?, face = ?, position = ?,
+           address = ?, notes = ? WHERE id = ?`,
+          [label, kind, groupName, speed, face, position, address, notes, id]
+        );
+        if (pairTwin) {
+          run(
+            `UPDATE interfaces SET label = ?, kind = ?, group_name = ?, speed = ?, position = ?,
+             address = ?, notes = ? WHERE id = ?`,
+            [label, kind, groupName, speed, position, address, notes, pairTwin.id]
+          );
+        }
+      });
       return { data: { id } };
     }
     case 'interface.delete': {
       const user = requireUser(ctx);
       const id = asInt(payload.id, 'interface id');
-      ownedInterface(user.id, id);
-      run('DELETE FROM interfaces WHERE id = ?', [id]);
+      const iface = ownedInterface(user.id, id);
+      const ids = [...new Set([id, ...(iface.pair_id != null ? [iface.pair_id] : [])])];
+      run(`DELETE FROM interfaces WHERE id IN (${ids.map(() => '?').join(',')})`, ids);
       return { data: { id } };
     }
 

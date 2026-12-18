@@ -209,7 +209,17 @@ export interface Migration {
 }
 
 /** Apply additive schema changes; SCHEMA above is the baseline (version 1). */
-const MIGRATIONS: Migration[] = [];
+const MIGRATIONS: Migration[] = [
+  {
+    version: 2,
+    name: 'passthrough interface pairs',
+    up(db) {
+      if (!columnExists(db, 'interfaces', 'pair_id')) {
+        db.exec('ALTER TABLE interfaces ADD COLUMN pair_id INTEGER REFERENCES interfaces(id) ON DELETE SET NULL');
+      }
+    }
+  }
+];
 
 function columnExists(db: DatabaseSync, table: string, column: string): boolean {
   const rows = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];

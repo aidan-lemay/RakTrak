@@ -419,8 +419,68 @@ async function main() {
       address: '10.9.9.2/24'
     });
 
+    const patchDev = await admin.cmd('device.create', {
+      site_id: homeSite.id,
+      name: 'patch-1',
+      category: 'patch panel',
+      u_height: 1
+    });
+    const patchRes = await admin.cmd('interface.bulkCreate', {
+      device_id: patchDev.id,
+      prefix: 'P',
+      start: 1,
+      count: 2,
+      kind: 'rj45',
+      face: 'front',
+      group_name: 'Keystones',
+      passthrough: true
+    });
+    assert.equal(patchRes.passthrough, true);
+    await admin.cmdFail(
+      'interface.create',
+      { device_id: patchDev.id, label: 'P1', kind: 'rj45', face: 'front' },
+      400
+    );
     const ws0 = await admin.exportData();
     const iface = (devId, label) => ws0.interfaces.find((i) => i.device_id === devId && i.label === label).id;
+    const patchIfaces = ws0.interfaces.filter((i) => i.device_id === patchDev.id);
+    assert.equal(patchIfaces.length, 4);
+    const p1Front = patchIfaces.find((i) => i.label === 'P1' && i.face === 'front');
+    const p1Rear = patchIfaces.find((i) => i.label === 'P1' && i.face === 'rear');
+    assert.ok(p1Front && p1Rear);
+    assert.equal(p1Front.pair_id, p1Rear.id);
+    assert.equal(p1Rear.pair_id, p1Front.id);
+    await admin.cmd('connection.create', {
+      a_interface_id: p1Rear.id,
+      b_interface_id: iface(switchDev.id, 'eth2'),
+      link_kind: 'cable',
+      cable_type: 'Cat6',
+      label: 'P1 rear'
+    });
+    await admin.cmd('connection.create', {
+      a_interface_id: p1Front.id,
+      b_interface_id: iface(serverDev.id, 'eth2'),
+      link_kind: 'cable',
+      cable_type: 'Cat6',
+      label: 'P1 front'
+    });
+    const p1Blocked = await admin.cmdFail(
+      'connection.create',
+      { a_interface_id: p1Front.id, external_label: 'Another', link_kind: 'cable' },
+      400
+    );
+    assert.match(p1Blocked.message, /already connected/);
+    await admin.cmd('interface.update', {
+      id: p1Front.id,
+      label: 'P1-patched',
+      kind: 'rj45',
+      group_name: 'Keystones',
+      speed: '',
+      position: 1,
+      notes: 'both sides sync'
+    });
+    const ws0Pair = await admin.exportData();
+    assert.equal(ws0Pair.interfaces.filter((i) => i.id === p1Front.id || i.id === p1Rear.id).every((i) => i.label === 'P1-patched'), true);
 
     const cable1 = await admin.cmd('connection.create', {
       a_interface_id: iface(switchDev.id, 'eth1'),
@@ -597,6 +657,16 @@ async function main() {
     assert.equal(cloneSections.length, 1);
     assert.equal(ws2.bays.filter((b) => b.section_id === cloneSections[0].id).length, 8);
 
+    const patchTpl = await admin.cmd('template.create', { kind: 'device', source_id: patchDev.id });
+    const patchClone = await admin.cmd('template.instantiate', { id: patchTpl.id, site_id: homeSite.id, name: 'patch-clone' });
+    ws2 = await admin.exportData();
+    const patchCloneIfaces = ws2.interfaces.filter((i) => i.device_id === patchClone.id);
+    assert.equal(patchCloneIfaces.length, 4);
+    const clonedP1 = patchCloneIfaces.filter((i) => i.label === 'P1-patched');
+    assert.equal(clonedP1.length, 2);
+    assert.equal(clonedP1[0].pair_id, clonedP1[1].id);
+    assert.equal(clonedP1[1].pair_id, clonedP1[0].id);
+
     const rackTpl = await admin.cmd('template.create', { kind: 'rack', source_id: rackMain.id });
     const rackCopy = await admin.cmd('template.instantiate', { id: rackTpl.id, site_id: cloudSite.id, name: 'Copied Rack' });
     ws2 = await admin.exportData();
@@ -722,6 +792,10 @@ async function main() {
     assert.ok(restoredDrive.bay_id != null);
     assert.ok(restoredDrive.pool_id != null);
     assert.ok(restored.interfaces.some((i) => i.address === '10.9.9.1/24'));
+    const restoredPatch = restored.devices.find((d) => d.name === 'patch-1');
+    const restoredPatchIfaces = restored.interfaces.filter((i) => i.device_id === restoredPatch.id);
+    assert.equal(restoredPatchIfaces.filter((i) => i.label === 'P1-patched').length, 2);
+    assert.equal(restoredPatchIfaces.find((i) => i.id === restoredPatchIfaces[0].pair_id).pair_id, restoredPatchIfaces[0].id);
     assert.equal((await admin.page('/shares')).body.includes('No public links yet.'), true);
     await admin.cmdFail('backup.import', { data: { format: 'nope' } }, 400);
     await admin.cmdFail('backup.import', { data: { format: 'raktrak-backup', version: 1 } }, 400);

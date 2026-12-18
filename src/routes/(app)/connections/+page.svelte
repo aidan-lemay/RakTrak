@@ -36,7 +36,7 @@
       device,
       iface,
       site,
-      text: `${device?.name || 'Device'} · ${iface.label}`
+      text: `${device?.name || 'Device'} · ${iface.label}${iface.pair_id != null ? ` (${iface.face})` : ''}`
     };
   }
 
@@ -155,7 +155,7 @@
                 <td>
                   <div class="ep">
                     <span class="ep-dev">{a.device?.name || 'Device'}</span>
-                    <span class="mono muted">{a.iface?.label || '—'}</span>
+                    <span class="mono muted">{a.iface?.label || '—'}{#if a.iface?.pair_id != null} ({a.iface.face}){/if}</span>
                     {#if a.site}<span class="badge">{a.site.name}</span>{/if}
                   </div>
                 </td>
@@ -179,7 +179,7 @@
                   {#if b}
                     <div class="ep">
                       <span class="ep-dev">{b.device?.name || 'Device'}</span>
-                      <span class="mono muted">{b.iface?.label || '—'}</span>
+                      <span class="mono muted">{b.iface?.label || '—'}{#if b?.iface?.pair_id != null} ({b.iface.face}){/if}</span>
                       {#if b.site}<span class="badge">{b.site.name}</span>{/if}
                     </div>
                   {:else}
@@ -208,8 +208,8 @@
     {/if}
   </div>
   <p class="small muted hint">
-    Physical ports accept one connection. Virtual interfaces (WireGuard, Tailscale, bridges, veth) can have many. Add virtual
-    interfaces from a device's Interfaces tab.
+    Physical ports accept one connection per port; pass-through ports have separate front and rear interfaces that can each take one
+    cable. Virtual interfaces (WireGuard, Tailscale, bridges, veth) can have many.
   </p>
 {/if}
 

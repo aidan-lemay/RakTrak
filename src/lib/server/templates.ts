@@ -51,6 +51,7 @@ interface InterfaceSnapshot {
   face: 'front' | 'rear';
   position: number;
   notes: string;
+  pair_index: number | null;
 }
 
 interface BaySectionSnapshot {
@@ -79,6 +80,7 @@ interface DeviceSnapshot {
 
 function captureInterfaces(deviceId: number): InterfaceSnapshot[] {
   const rows = all<NetInterface>('SELECT * FROM interfaces WHERE device_id = ? ORDER BY sort_order, id', [deviceId]);
+  const indexById = new Map(rows.map((i, idx) => [i.id, idx]));
   return rows.map((i) => ({
     label: i.label,
     medium: i.medium,
@@ -87,7 +89,8 @@ function captureInterfaces(deviceId: number): InterfaceSnapshot[] {
     speed: i.speed,
     face: i.face,
     position: i.position,
-    notes: i.notes
+    notes: i.notes,
+    pair_index: i.pair_id != null && indexById.has(i.pair_id) ? (indexById.get(i.pair_id) as number) : null
   }));
 }
 
@@ -183,8 +186,10 @@ export function captureTemplate(
           return {
             a_device: indexById.get(a.device_id),
             a_label: a.label,
+            a_face: a.face,
             b_device: indexById.get(b.device_id),
             b_label: b.label,
+            b_face: b.face,
             link_kind: c.link_kind,
             protocol: c.protocol,
             cable_type: c.cable_type,
@@ -226,8 +231,13 @@ export function captureTemplate(
 }
 
 function readInterfaces(value: unknown): InterfaceSnapshot[] {
-  return arr(value).map((raw, i) => {
+  const rawList = arr(value);
+  return rawList.map((raw, i) => {
     const r = rec(raw);
+    const pairIndex =
+      r.pair_index == null || r.pair_index === ''
+        ? null
+        : num(r.pair_index, -1, 0, rawList.length - 1);
     return {
       label: text(r.label, `port${i + 1}`, 60),
       medium: r.medium === 'virtual' ? 'virtual' : 'physical',
@@ -236,7 +246,8 @@ function readInterfaces(value: unknown): InterfaceSnapshot[] {
       speed: text(r.speed, '', 40),
       face: r.face === 'rear' ? 'rear' : 'front',
       position: num(r.position, 0, 0, 999),
-      notes: text(r.notes, '', 2000)
+      notes: text(r.notes, '', 2000),
+      pair_index: pairIndex != null && pairIndex !== i ? pairIndex : null
     };
   });
 }
@@ -286,13 +297,22 @@ function insertInterfaces(deviceId: number, list: InterfaceSnapshot[]): void {
   let order =
     get<{ m: number | null }>('SELECT MAX(sort_order) AS m FROM interfaces WHERE device_id = ?', [deviceId])?.m ?? 0;
   const seen = new Set<string>();
-  for (const i of list) {
-    let label = i.label;
-    let n = 2;
-    while (seen.has(label.toLowerCase())) label = `${i.label}-${n++}`;
-    seen.add(label.toLowerCase());
+  const labels: string[] = [];
+  const insertedIds: number[] = [];
+  for (let idx = 0; idx < list.length; idx++) {
+    const i = list[idx];
+    let label: string;
+    if (i.pair_index != null && labels[i.pair_index]) {
+      label = labels[i.pair_index];
+    } else {
+      label = i.label;
+      let n = 2;
+      while (seen.has(label.toLowerCase())) label = `${i.label}-${n++}`;
+      seen.add(label.toLowerCase());
+    }
+    labels[idx] = label;
     order += 1;
-    run(
+    const insertedId = run(
       `INSERT INTO interfaces(device_id, label, medium, kind, group_name, speed, face, position, address, notes, sort_order)
        VALUES(?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)`,
       [
@@ -307,7 +327,14 @@ function insertInterfaces(deviceId: number, list: InterfaceSnapshot[]): void {
         i.notes,
         order
       ]
-    );
+    ).id;
+    insertedIds[idx] = insertedId;
+  }
+  for (let idx = 0; idx < list.length; idx++) {
+    const pairIndex = list[idx].pair_index;
+    if (pairIndex != null && insertedIds[pairIndex]) {
+      run('UPDATE interfaces SET pair_id = ? WHERE id = ?', [insertedIds[pairIndex], insertedIds[idx]]);
+    }
   }
 }
 
@@ -436,6 +463,7 @@ export function instantiateTemplate(
 
       const createdDeviceIds: number[] = [];
       const ifaceIdsByDevice: Map<string, number>[] = [];
+      const exactIfacesByDevice: Map<string, number>[] = [];
       snapshots.forEach((snap, idx) => {
         const h = num(snap.u_height, 1, 1, 60);
         const start = Math.min(num(snap.u_start, 1, 1, uHeight), Math.max(1, uHeight - h + 1));
@@ -449,18 +477,29 @@ export function instantiateTemplate(
         );
         createdDeviceIds.push(dId);
         const map = new Map<string, number>();
+        const exact = new Map<string, number>();
         for (const iface of all<NetInterface>('SELECT * FROM interfaces WHERE device_id = ?', [dId])) {
           map.set(iface.label.toLowerCase(), iface.id);
+          exact.set(`${iface.label.toLowerCase()}|${iface.face}`, iface.id);
         }
         ifaceIdsByDevice.push(map);
+        exactIfacesByDevice.push(exact);
       });
 
       for (const c of connectionInputs) {
         const aIdx = num(c.a_device, -1, -1, 100000);
         const bIdx = num(c.b_device, -1, -1, 100000);
         if (aIdx < 0 || bIdx < 0 || aIdx >= createdDeviceIds.length || bIdx >= createdDeviceIds.length) continue;
-        const aIface = ifaceIdsByDevice[aIdx].get(text(c.a_label, '', 60).toLowerCase());
-        const bIface = ifaceIdsByDevice[bIdx].get(text(c.b_label, '', 60).toLowerCase());
+        const aKey = text(c.a_label, '', 60).toLowerCase();
+        const bKey = text(c.b_label, '', 60).toLowerCase();
+        const aFace = text(c.a_face, '', 20).toLowerCase();
+        const bFace = text(c.b_face, '', 20).toLowerCase();
+        const aIface =
+          (aFace && exactIfacesByDevice[aIdx].get(`${aKey}|${aFace}`)) ||
+          ifaceIdsByDevice[aIdx].get(aKey);
+        const bIface =
+          (bFace && exactIfacesByDevice[bIdx].get(`${bKey}|${bFace}`)) ||
+          ifaceIdsByDevice[bIdx].get(bKey);
         if (!aIface || !bIface || aIface === bIface) continue;
         const linkKind = pick(c.link_kind, LINK_KINDS, 'cable');
         const length = c.length_m == null || c.length_m === '' ? null : num(c.length_m, 0, 0, 10000);

@@ -34,7 +34,16 @@
   let busy = $state(false);
 
   let showBulk = $state(false);
-  let bulk = $state({ prefix: 'eth', start: 1, count: 8, kind: 'rj45', speed: '1GbE', face: 'front', group_name: '' });
+  let bulk = $state({
+    prefix: 'eth',
+    start: 1,
+    count: 8,
+    kind: 'rj45',
+    speed: '1GbE',
+    face: 'front',
+    group_name: '',
+    passthrough: false
+  });
   let showVirtual = $state(false);
   let virtualForm = $state({ label: '', kind: 'wireguard', address: '', notes: '' });
   let editingIface = $state(null);
@@ -78,6 +87,32 @@
           a.id - b.id
       )
   );
+  let unpairedPhysical = $derived(physicalIfaces.filter((i) => i.pair_id == null));
+  let pairedPorts = $derived.by(() => {
+    const groups = new Map();
+    for (const i of physicalIfaces) {
+      if (i.pair_id == null) continue;
+      const key = Math.min(i.id, i.pair_id);
+      if (!groups.has(key)) groups.set(key, { key, front: null, rear: null });
+      groups.get(key)[i.face] = i;
+    }
+    return [...groups.values()]
+      .map((g) => {
+        const primary = g.front || g.rear;
+        return {
+          key: g.key,
+          front: g.front,
+          rear: g.rear,
+          primary,
+          label: primary?.label || 'Port',
+          kind: primary?.kind || '',
+          speed: primary?.speed || '',
+          group_name: primary?.group_name || '',
+          position: primary?.position || 0
+        };
+      })
+      .sort((a, b) => (a.position || 9999) - (b.position || 9999) || a.key - b.key);
+  });
   let virtualIfaces = $derived(deviceIfaces.filter((i) => i.medium === 'virtual').sort((a, b) => a.sort_order - b.sort_order || a.id - b.id));
   let ifaceById = $derived(new Map(ws.interfaces.map((i) => [i.id, i])));
   let deviceById = $derived(new Map(ws.devices.map((d) => [d.id, d])));
@@ -198,7 +233,7 @@
     if (!otherId) return c.external_label || 'External';
     const other = ifaceById.get(otherId);
     const dev = other ? deviceById.get(other.device_id) : null;
-    return `${dev?.name || 'Device'} · ${other?.label || 'port'}`;
+    return `${dev?.name || 'Device'} · ${other?.label || 'port'}${other?.pair_id != null ? ` (${other.face})` : ''}`;
   }
 
   async function addBulkPorts(e) {
@@ -211,7 +246,7 @@
           start: Number(bulk.start),
           count: Number(bulk.count)
         }),
-      `${bulk.count} ports added`
+      bulk.passthrough ? `${bulk.count} pass-through ports added` : `${bulk.count} ports added`
     );
     showBulk = false;
   }
@@ -235,6 +270,7 @@
     ifaceForm = {
       id: iface.id,
       medium: iface.medium,
+      pair_id: iface.pair_id,
       label: iface.label,
       kind: iface.kind,
       group_name: iface.group_name,
@@ -268,8 +304,18 @@
   }
 
   async function deleteIface(iface) {
-    if (!confirm(`Delete interface "${iface.label}"? Any connection on it is removed.`)) return;
-    await run(() => command('interface.delete', { id: iface.id }), 'Interface deleted');
+    const paired = iface.pair_id != null;
+    if (
+      !confirm(
+        `${paired ? `Delete pass-through port "${iface.label}" (both front and rear)` : `Delete interface "${iface.label}"`}? Any connection on it is removed.`
+      )
+    ) {
+      return;
+    }
+    await run(
+      () => command('interface.delete', { id: iface.id }),
+      paired ? 'Pass-through port deleted' : 'Interface deleted'
+    );
   }
 
   async function disconnect(conn) {
@@ -664,30 +710,39 @@
             </label>
           </div>
           <div class="grid-2">
-            <label class="field">
-              <span>Face</span>
-              <select class="input sm" bind:value={bulk.face}>
-                <option value="front">front</option>
-                <option value="rear">rear</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>Group</span>
-              <input class="input sm" bind:value={bulk.group_name} placeholder="Optional" />
-            </label>
-          </div>
-          <div class="row">
-            <button class="btn primary sm" type="submit" disabled={busy}>Add {bulk.count} ports</button>
+             <label class="field">
+               <span>Face</span>
+               <select class="input sm" bind:value={bulk.face} disabled={bulk.passthrough}>
+                 <option value="front">front</option>
+                 <option value="rear">rear</option>
+               </select>
+             </label>
+             <label class="field">
+               <span>Group</span>
+               <input class="input sm" bind:value={bulk.group_name} placeholder="Optional" />
+             </label>
+           </div>
+           <label class="check">
+             <input type="checkbox" bind:checked={bulk.passthrough} />
+             Pass-through (front + rear pair)
+           </label>
+           {#if bulk.passthrough}
+             <span class="small muted">Each port gets a front and rear side; cable each side separately (patch panels).</span>
+           {/if}
+           <div class="row">
+             <button class="btn primary sm" type="submit" disabled={busy}>
+               {bulk.passthrough ? `Add ${bulk.count} pass-through ports` : `Add ${bulk.count} ports`}
+             </button>
             <button class="btn ghost sm" type="button" onclick={() => (showBulk = false)}>Cancel</button>
           </div>
         </form>
       {/if}
 
-      {#if physicalIfaces.length === 0}
-        <div class="empty small">No physical ports yet.</div>
-      {:else}
-        {#each ['front', 'rear'] as f (f)}
-          {@const list = physicalIfaces.filter((i) => i.face === f)}
+       {#if unpairedPhysical.length === 0 && pairedPorts.length === 0}
+         <div class="empty small">No physical ports yet.</div>
+       {:else}
+         {#each ['front', 'rear'] as f (f)}
+           {@const list = unpairedPhysical.filter((i) => i.face === f)}
           {#if list.length > 0}
             <div class="stack-sm">
               <span class="small muted">{f} face</span>
@@ -721,13 +776,65 @@
               {/each}
             </div>
           {/if}
-        {/each}
-      {/if}
+         {/each}
+       {/if}
 
-      <hr class="hr" />
+       {#if pairedPorts.length > 0}
+         <div class="stack-sm">
+           <span class="small muted">Pass-through ports</span>
+           {#each pairedPorts as p (p.key)}
+             <div class="iface-row">
+               <div class="iface-main">
+                 <span class="mono iface-label">{p.label}</span>
+                 <span class="small muted">
+                   {p.kind}{p.speed ? ` · ${p.speed}` : ''}{p.group_name ? ` · ${p.group_name}` : ''}{p.position ? ` · pos ${p.position}` : ''} · front + rear
+                 </span>
+               </div>
+               <div class="iface-links">
+                 {#each ['front', 'rear'] as side (side)}
+                   {@const sideIface = p[side]}
+                   <span class="pair-side">
+                     <span class="small muted">{side}:</span>
+                     {#if sideIface}
+                       {#each connectionsFor(sideIface.id) as c (c.id)}
+                         <span class="badge accent" title={`${c.link_kind}${c.label ? ` · ${c.label}` : ''}`}>
+                           → {peerText(c, sideIface.id)}
+                         </span>
+                         <span class="row tight edit-only">
+                           <button class="btn ghost sm" onclick={() => (editConnection = c)} disabled={busy}>Edit link</button>
+                           <button class="btn ghost sm danger" onclick={() => disconnect(c)} disabled={busy}>Unlink</button>
+                         </span>
+                       {/each}
+                       {#if connectionsFor(sideIface.id).length === 0}
+                         <button
+                           class="btn ghost sm edit-only"
+                           onclick={() => (connectPreset = { a_interface_id: sideIface.id })}
+                           disabled={busy}
+                         >
+                           Connect
+                         </button>
+                       {/if}
+                     {:else}
+                       <span class="small muted">—</span>
+                     {/if}
+                   </span>
+                 {/each}
+               </div>
+               <div class="row tight edit-only">
+                 {#if p.primary}
+                   <button class="btn ghost sm" onclick={() => openEditIface(p.primary)} disabled={busy}>Edit</button>
+                   <button class="btn ghost sm danger" onclick={() => deleteIface(p.primary)} disabled={busy}>Delete</button>
+                 {/if}
+               </div>
+             </div>
+           {/each}
+         </div>
+       {/if}
 
-      <div class="row between">
-        <span class="section-title">Virtual interfaces</span>
+       <hr class="hr" />
+
+       <div class="row between">
+         <span class="section-title">Virtual interfaces</span>
         <button class="btn ghost sm edit-only" onclick={() => (showVirtual = !showVirtual)} disabled={busy}>Add virtual</button>
       </div>
 
@@ -817,10 +924,14 @@
         <div class="grid-2">
           <label class="field">
             <span>Face</span>
-            <select class="input" bind:value={ifaceForm.face}>
-              <option value="front">front</option>
-              <option value="rear">rear</option>
-            </select>
+            {#if ifaceForm.pair_id != null}
+              <input class="input" value="front + rear pair" disabled />
+            {:else}
+              <select class="input" bind:value={ifaceForm.face}>
+                <option value="front">front</option>
+                <option value="rear">rear</option>
+              </select>
+            {/if}
           </label>
           <label class="field">
             <span>Position</span>
@@ -958,6 +1069,13 @@
   .iface-label {
     font-weight: 650;
     font-size: 12px;
+  }
+
+  .pair-side {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
   }
 
   .iface-links {

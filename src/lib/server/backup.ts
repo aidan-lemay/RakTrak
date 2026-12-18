@@ -187,6 +187,7 @@ export function importBackup(userId: number, raw: unknown): Record<string, numbe
     }
 
     const interfaceMap = new Map<number, number>();
+    const pairLinks: { newId: number; oldPairId: number }[] = [];
     for (const row of interfaces) {
       const deviceId = deviceMap.get(int(row.device_id, 0));
       if (!deviceId) continue;
@@ -210,7 +211,13 @@ export function importBackup(userId: number, raw: unknown): Record<string, numbe
         ]
       ).id;
       if (oldId) interfaceMap.set(oldId, id);
+      const oldPairId = int(row.pair_id, 0);
+      if (oldPairId) pairLinks.push({ newId: id, oldPairId });
       summary.interfaces += 1;
+    }
+    for (const link of pairLinks) {
+      const newPairId = interfaceMap.get(link.oldPairId);
+      if (newPairId) run('UPDATE interfaces SET pair_id = ? WHERE id = ?', [newPairId, link.newId]);
     }
 
     for (const row of connections) {
