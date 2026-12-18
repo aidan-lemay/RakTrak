@@ -124,7 +124,9 @@ networks:
   web:
 ```
 
-`nginx/conf.d/raktrak.conf` (same config as `examples/nginx/default.conf`):
+#### Example nginx config (HTTPS)
+
+`nginx/conf.d/raktrak.conf` (same config as [`examples/nginx/default.conf`](examples/nginx/default.conf)):
 
 ```nginx
 server {
@@ -159,9 +161,36 @@ server {
 }
 ```
 
-- Put your certificate chain/key in `nginx/certs/fullchain.pem` and `nginx/certs/privkey.pem` (host paths are relative to your Compose file; the example mounts `./certs`).
-- `server_name` and `ORIGIN` must match your external URL. For plain-HTTP testing, remove the port-80 redirect and the TLS server, and serve `location /` on port 80 with `ORIGIN: http://localhost`.
+#### Example nginx config (plain HTTP)
+
+For local testing, or when TLS terminates at an upstream proxy in front of nginx, use a single HTTP server block. In that case set `ORIGIN` to the exact HTTP URL users open, e.g. `http://raktrak.example.com` or `http://localhost`.
+
+```nginx
+server {
+    listen 80;
+    listen [::]:80;
+    server_name raktrak.example.com;
+
+    # Matches BODY_SIZE_LIMIT=10M so JSON backup restores are not rejected.
+    client_max_body_size 10m;
+
+    location / {
+        proxy_pass http://raktrak:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_read_timeout 60s;
+    }
+}
+```
+
+- For the HTTPS config, put your certificate chain/key in `nginx/certs/fullchain.pem` and `nginx/certs/privkey.pem` (host paths are relative to your Compose file; the example mounts `./certs`).
+- `server_name` and `ORIGIN` must match your external URL. For plain-HTTP testing, replace the TLS config with the HTTP example above and set `ORIGIN: http://localhost`.
 - `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` plus `ADDRESS_HEADER: X-Forwarded-For` and `XFF_DEPTH: "1"` is correct for one nginx proxy. Increase `XFF_DEPTH` if another trusted proxy sits in front of nginx.
+- If TLS is terminated by an upstream proxy in front of this nginx HTTP block, forward the original scheme from that proxy and use `proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;` here so it is not downgraded to `http`. Keep the app's `ORIGIN` as the external `https://` URL.
 - If you already have an nginx/Traefik/Caddy container in your Compose project, reuse its network and proxy config instead of adding the second `nginx` service; point it at `raktrak:3000` and keep the same `ORIGIN` rule.
 - `http2 on;` requires nginx 1.25.1+ (the example uses `nginx:1.29-alpine`). On older nginx use `listen 443 ssl http2;`.
 
