@@ -68,7 +68,9 @@
 
   function deviceOptionLabel(device) {
     if (!device) return 'Unknown device';
-    const where = device.location || '';
+    const rack = device.rack_id != null ? ws.racks.find((r) => r.id === device.rack_id) : null;
+    const area = device.area_id != null ? ws.areas.find((a) => a.id === device.area_id) : null;
+    const where = rack?.name || area?.name || '';
     return `${device.name}${where ? ` · ${where}` : ''}`;
   }
 

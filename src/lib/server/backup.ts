@@ -2,6 +2,7 @@ import { run, tx } from './db';
 import { CommandError } from './errors';
 import { getWorkspace } from './queries';
 import {
+  AREA_KINDS,
   BAY_FACES,
   DEVICE_CATEGORIES,
   DEVICE_STATUSES,
@@ -60,9 +61,10 @@ export function exportBackup(userId: number): Record<string, unknown> {
   const ws = getWorkspace(userId);
   return {
     format: 'raktrak-backup',
-    version: 3,
+    version: 4,
     exported_at: new Date().toISOString(),
     sites: stripUser(ws.sites),
+    areas: stripUser(ws.areas),
     racks: stripUser(ws.racks),
     devices: stripUser(ws.devices),
     interfaces: ws.interfaces,
@@ -90,11 +92,12 @@ export function importBackup(userId: number, raw: unknown): Record<string, numbe
   }
   const data = raw as R;
   const version = int(data.version, 0);
-  if (data.format !== 'raktrak-backup' || (version !== 1 && version !== 2 && version !== 3)) {
-    throw new CommandError('Unsupported backup file. Expected a RakTrak backup (version 1, 2, or 3).');
+  if (data.format !== 'raktrak-backup' || (version !== 1 && version !== 2 && version !== 3 && version !== 4)) {
+    throw new CommandError('Unsupported backup file. Expected a RakTrak backup (version 1, 2, 3, or 4).');
   }
 
   const sites = list(data.sites, 'sites');
+  const areas = version >= 4 ? list(data.areas, 'areas') : [];
   const racks = list(data.racks, 'racks');
   const devices = list(data.devices, 'devices');
   const interfaces = list(data.interfaces, 'interfaces');
@@ -108,6 +111,7 @@ export function importBackup(userId: number, raw: unknown): Record<string, numbe
 
   const summary = {
     sites: 0,
+    areas: 0,
     racks: 0,
     devices: 0,
     interfaces: 0,
@@ -144,19 +148,87 @@ export function importBackup(userId: number, raw: unknown): Record<string, numbe
       summary.sites += 1;
     }
 
+    const areaMap = new Map<number, number>();
+    const areaByName = new Map<string, number>();
+    const insertArea = (siteId: number, name: string, kind: string, color: string, notes: string, sortOrder: number, x: number, y: number, w: number, h: number) => {
+      const key = `${siteId}:${name.toLowerCase()}`;
+      const existing = areaByName.get(key);
+      if (existing != null) return existing;
+      const index = areaMap.size;
+      const id = run(
+        `INSERT INTO areas(user_id, site_id, name, kind, color, notes, sort_order, x, y, w, h)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [userId, siteId, name, kind, color, notes, sortOrder, x, y, w, h]
+      ).id;
+      areaByName.set(key, id);
+      return id;
+    };
+    for (const row of areas) {
+      const siteId = siteMap.get(int(row.site_id, 0));
+      if (!siteId) continue;
+      const oldId = int(row.id, 0);
+      const index = areaMap.size;
+      const id = run(
+        `INSERT INTO areas(user_id, site_id, name, kind, color, notes, sort_order, x, y, w, h)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          userId,
+          siteId,
+          reqStr(row.name, 'Area', 120),
+          pick(row.kind, AREA_KINDS, 'zone'),
+          str(row.color, '', 40),
+          str(row.notes, '', 2000),
+          int(row.sort_order, 0),
+          optNum(row.x, 0, 10000) ?? 24 + (index % 3) * 352,
+          optNum(row.y, 0, 10000) ?? 24 + Math.floor(index / 3) * 252,
+          optNum(row.w, 220, 2000) ?? 320,
+          optNum(row.h, 140, 2000) ?? 220
+        ]
+      ).id;
+      if (oldId) areaMap.set(oldId, id);
+      areaByName.set(`${siteId}:${reqStr(row.name, 'Area', 120).toLowerCase()}`, id);
+      summary.areas += 1;
+    }
+
+    const areaIdForLocation = (siteId: number, location: unknown): number | null => {
+      const name = str(location, '', 120).trim();
+      if (!name) return null;
+      const key = `${siteId}:${name.toLowerCase()}`;
+      const existing = areaByName.get(key);
+      if (existing != null) return existing;
+      const index = areaMap.size;
+      return insertArea(
+        siteId,
+        name,
+        'zone',
+        '',
+        '',
+        index,
+        24 + (index % 3) * 352,
+        24 + Math.floor(index / 3) * 252,
+        320,
+        220
+      );
+    };
+
     const rackMap = new Map<number, number>();
     for (const row of racks) {
       const siteId = siteMap.get(int(row.site_id, 0));
       if (!siteId) continue;
       const oldId = int(row.id, 0);
-      const id = run('INSERT INTO racks(user_id, site_id, name, u_height, notes, sort_order) VALUES(?, ?, ?, ?, ?, ?)', [
-        userId,
-        siteId,
-        reqStr(row.name, 'Rack', 120),
-        int(row.u_height, 12, 1, 60),
-        str(row.notes, '', 5000),
-        int(row.sort_order, 0)
-      ]).id;
+      const areaId = version >= 4 ? areaMap.get(int(row.area_id, 0)) ?? null : null;
+      const id = run(
+        'INSERT INTO racks(user_id, site_id, area_id, name, u_height, notes, sort_order) VALUES(?, ?, ?, ?, ?, ?, ?)',
+        [
+          userId,
+          siteId,
+          areaId,
+          reqStr(row.name, 'Rack', 120),
+          int(row.u_height, 12, 1, 60),
+          str(row.notes, '', 5000),
+          int(row.sort_order, 0)
+        ]
+      ).id;
       if (oldId) rackMap.set(oldId, id);
       summary.racks += 1;
     }
@@ -165,16 +237,22 @@ export function importBackup(userId: number, raw: unknown): Record<string, numbe
     for (const row of devices) {
       const siteId = siteMap.get(int(row.site_id, 0));
       if (!siteId) continue;
-      const rackId = rackMap.get(int(row.rack_id, 0)) ?? null;
+      const rackId = row.rack_id == null ? null : rackMap.get(int(row.rack_id, 0)) ?? null;
       const oldId = int(row.id, 0);
       const uStart = rackId ? int(row.u_start, 1, 1, 60) : null;
+      let areaId: number | null = null;
+      if (rackId == null) {
+        if (version >= 4) areaId = areaMap.get(int(row.area_id, 0)) ?? null;
+        else if (version === 3) areaId = areaIdForLocation(siteId, row.location);
+      }
       const id = run(
-        `INSERT INTO devices(user_id, site_id, rack_id, u_start, u_height, mount_face, name, role, category, make, model, status, notes, location)
+        `INSERT INTO devices(user_id, site_id, rack_id, area_id, u_start, u_height, mount_face, name, role, category, make, model, status, notes)
          VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           userId,
           siteId,
           rackId,
+          areaId,
           uStart,
           int(row.u_height, 1, 1, 60),
           pick(row.mount_face, MOUNT_FACES, 'both'),
@@ -184,8 +262,7 @@ export function importBackup(userId: number, raw: unknown): Record<string, numbe
           str(row.make, '', 120),
           str(row.model, '', 120),
           pick(row.status, DEVICE_STATUSES, 'installed'),
-          str(row.notes, '', 5000),
-          version >= 3 && rackId == null ? str(row.location, '', 120).trim() : ''
+          str(row.notes, '', 5000)
         ]
       ).id;
       if (oldId) deviceMap.set(oldId, id);

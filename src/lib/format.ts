@@ -15,6 +15,16 @@ export function formatDate(iso: string | null | undefined): string {
   return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 }
 
+export function areaKindLabel(kind: string): string {
+  const map: Record<string, string> = {
+    zone: 'Zone',
+    room: 'Room',
+    floor: 'Floor',
+    other: 'Other'
+  };
+  return map[kind] || kind;
+}
+
 export function siteKindLabel(kind: string): string {
   const map: Record<string, string> = {
     home: 'Home',

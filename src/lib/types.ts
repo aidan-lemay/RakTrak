@@ -14,10 +14,27 @@ export interface Site {
   created_at: string;
 }
 
+export interface Area {
+  id: number;
+  user_id: number;
+  site_id: number;
+  name: string;
+  kind: string;
+  color: string;
+  notes: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  sort_order: number;
+  created_at: string;
+}
+
 export interface Rack {
   id: number;
   user_id: number;
   site_id: number;
+  area_id: number | null;
   name: string;
   u_height: number;
   notes: string;
@@ -30,13 +47,13 @@ export interface Device {
   user_id: number;
   site_id: number;
   rack_id: number | null;
+  area_id: number | null;
   u_start: number | null;
   u_height: number;
   mount_face: 'front' | 'rear' | 'both';
   name: string;
   role: string;
   category: string;
-  location: string;
   make: string;
   model: string;
   status: string;
@@ -162,6 +179,7 @@ export interface Share {
 
 export interface Workspace {
   sites: Site[];
+  areas: Area[];
   racks: Rack[];
   devices: Device[];
   interfaces: NetInterface[];
@@ -182,6 +200,7 @@ export interface DeviceWithChildren extends Device {
 }
 
 export const SITE_KINDS = ['home', 'remote', 'cloud', 'colo', 'other'] as const;
+export const AREA_KINDS = ['zone', 'room', 'floor', 'other'] as const;
 export const DEVICE_CATEGORIES = [
   'server',
   'network',

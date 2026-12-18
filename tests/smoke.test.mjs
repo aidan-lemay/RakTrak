@@ -180,9 +180,29 @@ async function main() {
     // Sites, racks, devices, collision rules.
     const homeSite = await admin.cmd('site.create', { name: 'Home', kind: 'home', notes: 'Primary' });
     const cloudSite = await admin.cmd('site.create', { name: 'Cloud', kind: 'cloud' });
+    const atticArea = await admin.cmd('area.create', { site_id: homeSite.id, name: 'Attic', kind: 'room' });
+    const secondArea = await admin.cmd('area.create', {
+      site_id: homeSite.id,
+      name: 'Second floor',
+      kind: 'floor',
+      color: '#3b82f6'
+    });
+    const cloudArea = await admin.cmd('area.create', { site_id: cloudSite.id, name: 'Cloud provider' });
+    await admin.cmdFail('area.create', { site_id: homeSite.id, name: 'attic', kind: 'room' }, 400);
+    await admin.cmd('area.update', { id: secondArea.id, name: 'Second floor', kind: 'floor', color: '#2563eb', notes: 'APs' });
+    const layoutAreas = await admin.exportData();
+    assert.equal(layoutAreas.areas.find((a) => a.id === secondArea.id).color, '#2563eb');
+    await admin.cmd('area.layout', { id: secondArea.id, x: 120, y: 80, w: 360, h: 260 });
+    const laidOut = await admin.exportData();
+    assert.deepEqual(
+      (({ x, y, w, h }) => ({ x, y, w, h }))(laidOut.areas.find((a) => a.id === secondArea.id)),
+      { x: 120, y: 80, w: 360, h: 260 }
+    );
+    await admin.cmdFail('area.layout', { id: secondArea.id, x: 1, y: 1, w: 10, h: 10 }, 400);
     const rackMain = await admin.cmd('rack.create', { site_id: homeSite.id, name: 'Main Rack', u_height: 12 });
     const rackTiny = await admin.cmd('rack.create', { site_id: homeSite.id, name: 'Tiny', u_height: 4 });
     assert.ok(rackMain.id && rackTiny.id);
+    await admin.cmdFail('rack.setArea', { id: rackMain.id, area_id: cloudArea.id }, 400);
 
     const switchDev = await admin.cmd('device.create', {
       site_id: homeSite.id,
@@ -245,41 +265,54 @@ async function main() {
       site_id: homeSite.id,
       name: 'extra-peer',
       category: 'server',
-      location: 'Attic',
+      area_id: atticArea.id,
       u_height: 1,
       mount_face: 'both',
       notes: 'OUT-OF-SCOPE-NOTE'
     });
+    await admin.cmdFail('device.setArea', { id: unplaced.id, area_id: cloudArea.id }, 400);
     const cloudDev = await admin.cmd('device.create', {
       site_id: cloudSite.id,
       name: 'vps-1',
       category: 'server',
+      area_id: cloudArea.id,
       u_height: 1,
       notes: 'cloud'
     });
     await admin.cmdFail('device.place', { id: serverDev.id, rack_id: rackTiny.id, u_start: 4 }, 400);
 
-    // Unracked device locations: editable while unracked, cleared when placed in a rack.
+    // Area assignment: editable while unracked, cleared when racked, inherited from rack on unplace.
     const locDev = await admin.cmd('device.create', {
       site_id: homeSite.id,
       name: 'attic-switch',
       category: 'network',
-      location: 'Attic'
+      area_id: atticArea.id
     });
     let locWs = await admin.exportData();
-    assert.equal(locWs.devices.find((d) => d.id === locDev.id).location, 'Attic');
-    await admin.cmd('device.update', { id: locDev.id, name: 'attic-switch', category: 'network', location: 'Attic loft' });
+    assert.equal(locWs.devices.find((d) => d.id === locDev.id).area_id, atticArea.id);
+    await admin.cmd('device.update', {
+      id: locDev.id,
+      name: 'attic-switch',
+      category: 'network',
+      area_id: secondArea.id
+    });
     locWs = await admin.exportData();
-    assert.equal(locWs.devices.find((d) => d.id === locDev.id).location, 'Attic loft');
+    assert.equal(locWs.devices.find((d) => d.id === locDev.id).area_id, secondArea.id);
+    await admin.cmd('rack.setArea', { id: rackTiny.id, area_id: atticArea.id });
     await admin.cmd('device.place', { id: locDev.id, rack_id: rackTiny.id, u_start: 1 });
     locWs = await admin.exportData();
     const placedLoc = locWs.devices.find((d) => d.id === locDev.id);
     assert.equal(placedLoc.rack_id, rackTiny.id);
-    assert.equal(placedLoc.location, '');
+    assert.equal(placedLoc.area_id, null);
     await admin.cmd('device.unplace', { id: locDev.id });
     locWs = await admin.exportData();
-    assert.equal(locWs.devices.find((d) => d.id === locDev.id).location, '');
+    assert.equal(locWs.devices.find((d) => d.id === locDev.id).area_id, atticArea.id);
+    await admin.cmd('rack.setArea', { id: rackTiny.id, area_id: null });
     await admin.cmd('device.delete', { id: locDev.id });
+    const tempArea = await admin.cmd('area.create', { site_id: homeSite.id, name: 'Temp area' });
+    await admin.cmd('area.delete', { id: tempArea.id });
+    const afterAreaDelete = await admin.exportData();
+    assert.ok(!afterAreaDelete.areas.some((a) => a.id === tempArea.id));
 
     // Cascade placement: dragged device takes slot and pushes same-face devices down.
     const rackCascade = await admin.cmd('rack.create', { site_id: homeSite.id, name: 'Cascade Rack', u_height: 6 });
@@ -858,7 +891,7 @@ async function main() {
     const pubSite = await pub.page(`/s/${shareSite.token}`);
     assert.equal(pubSite.status, 200);
     assert.ok(pubSite.body.includes('Home'));
-    assert.ok(pubSite.body.includes('Attic')); // unracked devices grouped by location
+    assert.ok(pubSite.body.includes('Attic')); // unracked devices grouped by area
     assert.ok(!pubSite.body.includes('vps-1')); // belongs to another site
 
     const shareTpl = await admin.cmd('share.create', { resource_type: 'template', resource_id: rackTpl.id });
@@ -867,7 +900,7 @@ async function main() {
     assert.ok(pubTpl.body.includes('Main Rack'));
 
     // SSR pages render for all app routes.
-    for (const route of ['/racks', '/connections', '/storage', '/templates', '/shares', '/settings']) {
+    for (const route of ['/racks', '/areas', '/connections', '/storage', '/templates', '/shares', '/settings']) {
       const page = await admin.page(route);
       assert.equal(page.status, 200, `${route} returned ${page.status}`);
     }
@@ -878,15 +911,19 @@ async function main() {
     const racksPageWithLocation = await admin.page('/racks');
     assert.ok(racksPageWithLocation.body.includes('Unracked'));
     assert.ok(racksPageWithLocation.body.includes('Attic'));
+    const areasPage = await admin.page('/areas');
+    assert.ok(areasPage.body.includes('Attic'));
+    assert.ok(areasPage.body.includes('Second floor'));
     assert.ok((await admin.page('/templates')).body.includes('Main Rack'));
     assert.ok((await admin.page('/shares')).body.includes(rotated.token));
 
     // Backup export/import round-trip after sharing.
     const backup = await admin.exportData();
     assert.equal(backup.format, 'raktrak-backup');
-    assert.equal(backup.version, 3);
+    assert.equal(backup.version, 4);
     const before = {
       sites: backup.sites.length,
+      areas: backup.areas.length,
       racks: backup.racks.length,
       devices: backup.devices.length,
       interfaces: backup.interfaces.length,
@@ -912,7 +949,11 @@ async function main() {
     const restoredPatchIfaces = restored.interfaces.filter((i) => i.device_id === restoredPatch.id);
     assert.equal(restoredPatchIfaces.filter((i) => i.label === 'P1-patched').length, 2);
     assert.equal(restoredPatchIfaces.find((i) => i.id === restoredPatchIfaces[0].pair_id).pair_id, restoredPatchIfaces[0].id);
-    assert.equal(restored.devices.find((d) => d.name === 'extra-peer').location, 'Attic');
+    const restoredHome = restored.sites.find((s) => s.name === 'Home');
+    const restoredAttic = restored.areas.find((a) => a.name === 'Attic' && a.site_id === restoredHome.id);
+    assert.ok(restoredAttic);
+    assert.equal(restored.devices.find((d) => d.name === 'extra-peer').area_id, restoredAttic.id);
+    assert.equal(restored.devices.find((d) => d.name === 'vps-1').area_id, restored.areas.find((a) => a.name === 'Cloud provider').id);
     assert.equal((await admin.page('/shares')).body.includes('No public links yet.'), true);
     await admin.cmdFail('backup.import', { data: { format: 'nope' } }, 400);
     await admin.cmdFail('backup.import', { data: { format: 'raktrak-backup', version: 1 } }, 400);
@@ -995,12 +1036,25 @@ async function main() {
     const v1PoolDrives = v1Ws.drives.filter((d) => d.pool_id != null);
     assert.ok(v1PoolDrives.length > 0);
     assert.ok(v1PoolDrives.every((d) => d.vdev_id != null));
-    // Backup v2 compatibility: accepts file but ignores the newer location field.
+    // Backup v2 compatibility: accepts file but ignores the newer area fields.
     const v2Backup = { ...backup, version: 2 };
     const v2Imported = await admin.cmd('backup.import', { data: v2Backup });
     assert.equal(v2Imported.summary.devices, backup.devices.length);
     const v2Ws = await admin.exportData();
-    assert.equal(v2Ws.devices.find((d) => d.name === 'extra-peer').location, '');
+    assert.equal(v2Ws.devices.find((d) => d.name === 'extra-peer').area_id, null);
+    // Backup v3 compatibility: converts legacy device location strings into areas.
+    const v3Backup = { ...backup, version: 3 };
+    delete v3Backup.areas;
+    v3Backup.devices = backup.devices.map((d) => {
+      const { area_id, ...rest } = d;
+      return d.name === 'extra-peer' ? { ...rest, location: 'Attic' } : { ...rest, location: '' };
+    });
+    const v3Imported = await admin.cmd('backup.import', { data: v3Backup });
+    assert.equal(v3Imported.summary.devices, backup.devices.length);
+    const v3Ws = await admin.exportData();
+    const v3Peer = v3Ws.devices.find((d) => d.name === 'extra-peer');
+    assert.ok(v3Peer.area_id != null);
+    assert.equal(v3Ws.areas.find((a) => a.id === v3Peer.area_id).name, 'Attic');
 
     // Sample data.
     const sample = await admin.cmd('sample.load');

@@ -1,6 +1,7 @@
 import { all } from './db';
 import { allowSignup } from './auth';
 import type {
+  Area,
   Bay,
   BaySection,
   Connection,
@@ -30,6 +31,7 @@ function parsePayload(raw: string): Record<string, unknown> {
 
 export function getWorkspace(userId: number): Workspace {
   const sites = all<Site>('SELECT * FROM sites WHERE user_id = ? ORDER BY sort_order, id', [userId]);
+  const areas = all<Area>('SELECT * FROM areas WHERE user_id = ? ORDER BY sort_order, id', [userId]);
   const racks = all<Rack>('SELECT * FROM racks WHERE user_id = ? ORDER BY sort_order, id', [userId]);
   const devices = all<Device>('SELECT * FROM devices WHERE user_id = ? ORDER BY id', [userId]);
   const interfaces = all<NetInterface>(
@@ -68,6 +70,7 @@ export function getWorkspace(userId: number): Workspace {
 
   return {
     sites,
+    areas,
     racks,
     devices,
     interfaces,

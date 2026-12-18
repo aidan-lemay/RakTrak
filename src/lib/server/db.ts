@@ -260,6 +260,71 @@ const MIGRATIONS: Migration[] = [
         db.exec("ALTER TABLE devices ADD COLUMN location TEXT NOT NULL DEFAULT ''");
       }
     }
+  },
+  {
+    version: 5,
+    name: 'areas replace device locations',
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS areas (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          site_id INTEGER NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          kind TEXT NOT NULL DEFAULT 'zone',
+          color TEXT NOT NULL DEFAULT '',
+          notes TEXT NOT NULL DEFAULT '',
+          x REAL NOT NULL DEFAULT 24,
+          y REAL NOT NULL DEFAULT 24,
+          w REAL NOT NULL DEFAULT 320,
+          h REAL NOT NULL DEFAULT 220,
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL DEFAULT ${NOW}
+        );
+        CREATE INDEX IF NOT EXISTS idx_areas_user ON areas(user_id, site_id);
+      `);
+      if (!columnExists(db, 'racks', 'area_id')) {
+        db.exec('ALTER TABLE racks ADD COLUMN area_id INTEGER REFERENCES areas(id) ON DELETE SET NULL');
+      }
+      if (!columnExists(db, 'devices', 'area_id')) {
+        db.exec('ALTER TABLE devices ADD COLUMN area_id INTEGER REFERENCES areas(id) ON DELETE SET NULL');
+      }
+      db.exec('CREATE INDEX IF NOT EXISTS idx_racks_area ON racks(area_id)');
+      db.exec('CREATE INDEX IF NOT EXISTS idx_devices_area ON devices(area_id)');
+
+      if (columnExists(db, 'devices', 'location')) {
+        const rows = db
+          .prepare(
+            `SELECT DISTINCT site_id, TRIM(location) AS name
+             FROM devices WHERE rack_id IS NULL AND TRIM(location) <> ''
+             ORDER BY site_id, name`
+          )
+          .all() as { site_id: number; name: string }[];
+        const siteUser = db.prepare('SELECT user_id FROM sites WHERE id = ?');
+        const countAreas = db.prepare('SELECT COUNT(*) AS n FROM areas WHERE site_id = ?');
+        const insertArea = db.prepare(
+          "INSERT INTO areas(user_id, site_id, name, kind, sort_order, x, y, w, h) VALUES(?, ?, ?, 'zone', ?, ?, ?, 320, 220)"
+        );
+        const assign = db.prepare(
+          'UPDATE devices SET area_id = ? WHERE site_id = ? AND rack_id IS NULL AND TRIM(location) = ?'
+        );
+        for (const row of rows) {
+          const site = siteUser.get(row.site_id) as { user_id: number } | undefined;
+          if (!site) continue;
+          const count = Number((countAreas.get(row.site_id) as { n: number } | undefined)?.n ?? 0);
+          const res = insertArea.run(
+            site.user_id,
+            row.site_id,
+            row.name,
+            count,
+            24 + (count % 3) * 340,
+            24 + Math.floor(count / 3) * 250
+          );
+          assign.run(Number(res.lastInsertRowid), row.site_id, row.name);
+        }
+        db.exec('ALTER TABLE devices DROP COLUMN location');
+      }
+    }
   }
 ];
 

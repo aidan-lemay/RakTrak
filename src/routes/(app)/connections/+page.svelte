@@ -33,7 +33,8 @@
     const device = deviceById.get(iface.device_id) || null;
     const site = device ? siteById.get(device.site_id) || null : null;
     const rack = device?.rack_id != null ? ws.racks.find((r) => r.id === device.rack_id) : null;
-    const where = device?.rack_id != null ? rack?.name || '' : device?.location || '';
+    const area = device?.area_id != null ? ws.areas.find((a) => a.id === device.area_id) : null;
+    const where = device?.rack_id != null ? rack?.name || '' : area?.name || '';
     return {
       device,
       iface,

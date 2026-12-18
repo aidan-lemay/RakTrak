@@ -1,5 +1,6 @@
 import { all, get } from './db';
 import type {
+  Area,
   Bay,
   BaySection,
   Connection,
@@ -190,6 +191,29 @@ export function getPublicShare(token: string): Record<string, unknown> | null {
   }
   const drives = [...new Map(driveRows.map((d) => [d.id, d])).values()];
 
+  const areaRows: Area[] = [];
+  if (share.resource_type === 'site') {
+    for (const siteId of siteIds) {
+      areaRows.push(
+        ...all<Area>('SELECT * FROM areas WHERE user_id = ? AND site_id = ? ORDER BY sort_order, id', [owner, siteId])
+      );
+    }
+  } else {
+    const areaIds = new Set<number>();
+    for (const r of racks) if (r.area_id != null) areaIds.add(r.area_id);
+    for (const d of devices) if (d.area_id != null) areaIds.add(d.area_id);
+    if (areaIds.size) {
+      const ids = [...areaIds];
+      areaRows.push(
+        ...all<Area>(`SELECT * FROM areas WHERE user_id = ? AND id IN (${inList(ids)}) ORDER BY sort_order, id`, [
+          owner,
+          ...ids
+        ])
+      );
+    }
+  }
+  const areas = [...new Map(areaRows.map((a) => [a.id, a])).values()];
+
   const userConnections = all<Connection>('SELECT * FROM connections WHERE user_id = ? ORDER BY id', [owner]);
   const connections: Row[] = [];
   for (const c of userConnections) {
@@ -241,6 +265,7 @@ export function getPublicShare(token: string): Record<string, unknown> | null {
     show_serials: showSerials,
     placement,
     sites: clean(sites as unknown as Row[], showNotes, showSerials),
+    areas: clean(areas as unknown as Row[], showNotes, showSerials),
     racks: clean(racks as unknown as Row[], showNotes, showSerials),
     devices: clean(devices as unknown as Row[], showNotes, showSerials),
     interfaces: clean(interfaces as unknown as Row[], showNotes, showSerials),

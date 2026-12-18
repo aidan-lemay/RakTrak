@@ -7,6 +7,7 @@
 
   const nav = [
     { href: '/racks', label: 'Racks' },
+    { href: '/areas', label: 'Areas' },
     { href: '/connections', label: 'Connections' },
     { href: '/storage', label: 'Storage' },
     { href: '/templates', label: 'Templates' },

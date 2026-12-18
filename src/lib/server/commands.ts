@@ -21,6 +21,7 @@ import { importBackup } from './backup';
 import { loadSample } from './sample';
 import { exportDeviceConfig, importDeviceConfig } from './config';
 import {
+  AREA_KINDS,
   DEVICE_CATEGORIES,
   DEVICE_STATUSES,
   DRIVE_MEDIA,
@@ -31,6 +32,7 @@ import {
   POOL_KINDS,
   POOL_LAYOUTS,
   SITE_KINDS,
+  type Area,
   type Bay,
   type BaySection,
   type Connection,
@@ -110,6 +112,12 @@ export function requireUser(ctx: CommandContext): User {
 function ownedSite(userId: number, id: number): Site {
   const row = get<Site>('SELECT * FROM sites WHERE id = ? AND user_id = ?', [id, userId]);
   if (!row) throw new CommandError('Site not found', 404);
+  return row;
+}
+
+function ownedArea(userId: number, id: number): Area {
+  const row = get<Area>('SELECT * FROM areas WHERE id = ? AND user_id = ?', [id, userId]);
+  if (!row) throw new CommandError('Area not found', 404);
   return row;
 }
 
@@ -437,10 +445,10 @@ function assertPlacement(
   }
 }
 
-function nextSortOrder(table: 'sites' | 'racks', userId: number, column?: 'site_id', value?: number): number {
+function nextSortOrder(table: 'sites' | 'racks' | 'areas', userId: number, column?: 'site_id', value?: number): number {
   const sql =
     column === 'site_id'
-      ? `SELECT COALESCE(MAX(sort_order), 0) + 1 AS n FROM racks WHERE user_id = ? AND site_id = ?`
+      ? `SELECT COALESCE(MAX(sort_order), 0) + 1 AS n FROM ${table} WHERE user_id = ? AND site_id = ?`
       : `SELECT COALESCE(MAX(sort_order), 0) + 1 AS n FROM ${table} WHERE user_id = ?`;
   const params: SqlParam[] = column === 'site_id' ? [userId, value ?? 0] : [userId];
   return get<{ n: number }>(sql, params)?.n ?? 1;
@@ -535,6 +543,101 @@ export function dispatch(
       return { data: { id } };
     }
 
+    // --- Areas ---
+    case 'area.create': {
+      const user = requireUser(ctx);
+      const siteId = asInt(payload.site_id, 'site');
+      ownedSite(user.id, siteId);
+      const name = asRequiredStr(payload.name, 'Name', 120);
+      const kind = asEnum(payload.kind ?? 'zone', 'area kind', AREA_KINDS);
+      const color = asStr(payload.color ?? '', 'color', 40);
+      const notes = asStr(payload.notes ?? '', 'notes', 2000);
+      const duplicate = get<{ id: number }>(
+        'SELECT id FROM areas WHERE site_id = ? AND user_id = ? AND lower(name) = lower(?)',
+        [siteId, user.id, name]
+      );
+      if (duplicate) throw new CommandError(`An area named "${name}" already exists at this site`);
+      const count = get<{ n: number }>('SELECT COUNT(*) AS n FROM areas WHERE site_id = ?', [siteId])?.n ?? 0;
+      const id = run(
+        `INSERT INTO areas(user_id, site_id, name, kind, color, notes, sort_order, x, y, w, h)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 320, 220)`,
+        [
+          user.id,
+          siteId,
+          name,
+          kind,
+          color,
+          notes,
+          nextSortOrder('areas', user.id, 'site_id', siteId),
+          24 + (count % 3) * 352,
+          24 + Math.floor(count / 3) * 252
+        ]
+      ).id;
+      return { data: { id } };
+    }
+    case 'area.update': {
+      const user = requireUser(ctx);
+      const id = asInt(payload.id, 'area id');
+      const area = ownedArea(user.id, id);
+      const name = asRequiredStr(payload.name ?? area.name, 'Name', 120);
+      const kind = asEnum(payload.kind ?? area.kind, 'area kind', AREA_KINDS);
+      const color = asStr(payload.color ?? area.color, 'color', 40);
+      const notes = asStr(payload.notes ?? area.notes, 'notes', 2000);
+      const duplicate = get<{ id: number }>(
+        'SELECT id FROM areas WHERE site_id = ? AND user_id = ? AND lower(name) = lower(?) AND id <> ?',
+        [area.site_id, user.id, name, id]
+      );
+      if (duplicate) throw new CommandError(`An area named "${name}" already exists at this site`);
+      run('UPDATE areas SET name = ?, kind = ?, color = ?, notes = ? WHERE id = ? AND user_id = ?', [
+        name,
+        kind,
+        color,
+        notes,
+        id,
+        user.id
+      ]);
+      return { data: { id } };
+    }
+    case 'area.layout': {
+      const user = requireUser(ctx);
+      const id = asInt(payload.id, 'area id');
+      ownedArea(user.id, id);
+      const num = (value: unknown, name: string, min: number, max: number) => {
+        const n = Number(value);
+        if (!Number.isFinite(n) || n < min || n > max) throw new CommandError(`Invalid area ${name}`);
+        return Math.round(n);
+      };
+      const x = num(payload.x, 'x', 0, 10000);
+      const y = num(payload.y, 'y', 0, 10000);
+      const w = num(payload.w, 'width', 220, 2000);
+      const h = num(payload.h, 'height', 140, 2000);
+      run('UPDATE areas SET x = ?, y = ?, w = ?, h = ? WHERE id = ? AND user_id = ?', [x, y, w, h, id, user.id]);
+      return { data: { id } };
+    }
+    case 'area.delete': {
+      const user = requireUser(ctx);
+      const id = asInt(payload.id, 'area id');
+      ownedArea(user.id, id);
+      tx(() => {
+        run('UPDATE racks SET area_id = NULL WHERE area_id = ? AND user_id = ?', [id, user.id]);
+        run('UPDATE devices SET area_id = NULL WHERE area_id = ? AND user_id = ?', [id, user.id]);
+        run('DELETE FROM areas WHERE id = ? AND user_id = ?', [id, user.id]);
+      });
+      return { data: { id } };
+    }
+    case 'rack.setArea': {
+      const user = requireUser(ctx);
+      const id = asInt(payload.id, 'rack id');
+      const rack = ownedRack(user.id, id);
+      const areaId = asOptionalInt(payload.area_id, 'area');
+      if (areaId != null) {
+        const area = ownedArea(user.id, areaId);
+        if (area.site_id !== rack.site_id) throw new CommandError('Area belongs to a different site');
+      }
+      run('UPDATE racks SET area_id = ? WHERE id = ? AND user_id = ?', [areaId, id, user.id]);
+      return { data: { id } };
+    }
+
     // --- Racks ---
     case 'rack.create': {
       const user = requireUser(ctx);
@@ -543,9 +646,13 @@ export function dispatch(
       const name = asRequiredStr(payload.name, 'Name', 120);
       const uHeight = asInt(payload.u_height, 'rack height', 1, 60);
       const notes = asStr(payload.notes ?? '', 'notes', 5000);
+      const areaId = asOptionalInt(payload.area_id, 'area');
+      if (areaId != null && ownedArea(user.id, areaId).site_id !== siteId) {
+        throw new CommandError('Area belongs to a different site');
+      }
       const id = run(
-        'INSERT INTO racks(user_id, site_id, name, u_height, notes, sort_order) VALUES(?, ?, ?, ?, ?, ?)',
-        [user.id, siteId, name, uHeight, notes, nextSortOrder('racks', user.id, 'site_id', siteId)]
+        'INSERT INTO racks(user_id, site_id, area_id, name, u_height, notes, sort_order) VALUES(?, ?, ?, ?, ?, ?, ?)',
+        [user.id, siteId, areaId, name, uHeight, notes, nextSortOrder('racks', user.id, 'site_id', siteId)]
       ).id;
       return { data: { id } };
     }
@@ -556,6 +663,13 @@ export function dispatch(
       const name = asRequiredStr(payload.name, 'Name', 120);
       const uHeight = asInt(payload.u_height, 'rack height', 1, 60);
       const notes = asStr(payload.notes ?? '', 'notes', 5000);
+      let areaId = rack.area_id;
+      if (payload.area_id !== undefined) {
+        areaId = asOptionalInt(payload.area_id, 'area');
+        if (areaId != null && ownedArea(user.id, areaId).site_id !== rack.site_id) {
+          throw new CommandError('Area belongs to a different site');
+        }
+      }
       const top = get<{ top: number | null }>(
         'SELECT MAX(u_start + u_height - 1) AS top FROM devices WHERE rack_id = ? AND user_id = ?',
         [rack.id, user.id]
@@ -563,7 +677,8 @@ export function dispatch(
       if (top && uHeight < top) {
         throw new CommandError(`Cannot shrink below U${top}: devices are mounted up to that height`);
       }
-      run('UPDATE racks SET name = ?, u_height = ?, notes = ? WHERE id = ? AND user_id = ?', [
+      run('UPDATE racks SET area_id = ?, name = ?, u_height = ?, notes = ? WHERE id = ? AND user_id = ?', [
+        areaId,
         name,
         uHeight,
         notes,
@@ -604,7 +719,13 @@ export function dispatch(
       const mountFace = asEnum(payload.mount_face ?? 'both', 'mount face', MOUNT_FACES);
       const status = asEnum(payload.status ?? 'installed', 'status', DEVICE_STATUSES);
       const notes = asStr(payload.notes ?? '', 'notes', 5000);
-      const location = rackId != null ? '' : asStr(payload.location ?? '', 'location', 120).trim();
+      let areaId: number | null = null;
+      if (rackId == null) {
+        areaId = asOptionalInt(payload.area_id, 'area');
+        if (areaId != null && ownedArea(user.id, areaId).site_id !== siteId) {
+          throw new CommandError('Area belongs to a different site');
+        }
+      }
       let uStart: number | null = null;
       if (rackId != null) {
         uStart = asInt(payload.u_start ?? 1, 'U position', 1, 60);
@@ -612,9 +733,9 @@ export function dispatch(
         assertPlacement(user.id, { id: 0, u_height: uHeight, mount_face: mountFace }, rack, uStart);
       }
       const id = run(
-        `INSERT INTO devices(user_id, site_id, rack_id, u_start, u_height, mount_face, name, role, category, make, model, status, notes, location)
+        `INSERT INTO devices(user_id, site_id, rack_id, area_id, u_start, u_height, mount_face, name, role, category, make, model, status, notes)
          VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [user.id, siteId, rackId, uStart, uHeight, mountFace, name, role, category, make, model, status, notes, location]
+        [user.id, siteId, rackId, areaId, uStart, uHeight, mountFace, name, role, category, make, model, status, notes]
       ).id;
       return { data: { id } };
     }
@@ -631,17 +752,34 @@ export function dispatch(
       const mountFace = asEnum(payload.mount_face ?? device.mount_face, 'mount face', MOUNT_FACES);
       const status = asEnum(payload.status ?? device.status, 'status', DEVICE_STATUSES);
       const notes = asStr(payload.notes ?? '', 'notes', 5000);
-      const location =
-        device.rack_id == null ? asStr(payload.location ?? device.location, 'location', 120).trim() : '';
+      let areaId: number | null = device.rack_id == null ? device.area_id : null;
+      if (device.rack_id == null && payload.area_id !== undefined) {
+        areaId = asOptionalInt(payload.area_id, 'area');
+        if (areaId != null && ownedArea(user.id, areaId).site_id !== device.site_id) {
+          throw new CommandError('Area belongs to a different site');
+        }
+      }
       if (device.rack_id != null && device.u_start != null) {
         const rack = ownedRack(user.id, device.rack_id);
         assertPlacement(user.id, { id, u_height: uHeight, mount_face: mountFace }, rack, device.u_start);
       }
       run(
         `UPDATE devices SET name = ?, role = ?, category = ?, make = ?, model = ?, u_height = ?,
-         mount_face = ?, status = ?, notes = ?, location = ? WHERE id = ? AND user_id = ?`,
-        [name, role, category, make, model, uHeight, mountFace, status, notes, location, id, user.id]
+         mount_face = ?, status = ?, notes = ?, area_id = ? WHERE id = ? AND user_id = ?`,
+        [name, role, category, make, model, uHeight, mountFace, status, notes, areaId, id, user.id]
       );
+      return { data: { id } };
+    }
+    case 'device.setArea': {
+      const user = requireUser(ctx);
+      const id = asInt(payload.id, 'device id');
+      const device = ownedDevice(user.id, id);
+      if (device.rack_id != null) throw new CommandError('Unrack the device before assigning it to an area');
+      const areaId = asOptionalInt(payload.area_id, 'area');
+      if (areaId != null && ownedArea(user.id, areaId).site_id !== device.site_id) {
+        throw new CommandError('Area belongs to a different site');
+      }
+      run('UPDATE devices SET area_id = ? WHERE id = ? AND user_id = ?', [areaId, id, user.id]);
       return { data: { id } };
     }
     case 'device.place': {
@@ -652,7 +790,7 @@ export function dispatch(
       const rack = ownedRack(user.id, rackId);
       const uStart = asInt(payload.u_start, 'U position', 1, 60);
       assertPlacement(user.id, device, rack, uStart);
-      run('UPDATE devices SET rack_id = ?, u_start = ?, site_id = ?, location = \'\' WHERE id = ? AND user_id = ?', [
+      run('UPDATE devices SET rack_id = ?, u_start = ?, site_id = ?, area_id = NULL WHERE id = ? AND user_id = ?', [
         rackId,
         uStart,
         rack.site_id,
@@ -680,7 +818,7 @@ export function dispatch(
             user.id
           ]);
         }
-        run('UPDATE devices SET rack_id = ?, u_start = ?, site_id = ?, location = \'\' WHERE id = ? AND user_id = ?', [
+        run('UPDATE devices SET rack_id = ?, u_start = ?, site_id = ?, area_id = NULL WHERE id = ? AND user_id = ?', [
           rackId,
           uStart,
           rack.site_id,
@@ -693,10 +831,15 @@ export function dispatch(
     case 'device.unplace': {
       const user = requireUser(ctx);
       const id = asInt(payload.id, 'device id');
-      ownedDevice(user.id, id);
+      const device = ownedDevice(user.id, id);
+      let areaId = device.area_id;
+      if (device.rack_id != null) {
+        const rack = ownedRack(user.id, device.rack_id);
+        areaId = rack.area_id;
+      }
       run(
-        "UPDATE devices SET location = CASE WHEN rack_id IS NOT NULL THEN '' ELSE location END, rack_id = NULL, u_start = NULL WHERE id = ? AND user_id = ?",
-        [id, user.id]
+        'UPDATE devices SET rack_id = NULL, u_start = NULL, area_id = ? WHERE id = ? AND user_id = ?',
+        [areaId, id, user.id]
       );
       return { data: { id } };
     }
@@ -732,11 +875,12 @@ export function dispatch(
       const device = ownedDevice(user.id, id);
       const newId = tx(() => {
         const newDeviceId = run(
-          `INSERT INTO devices(user_id, site_id, rack_id, u_start, u_height, mount_face, name, role, category, make, model, status, notes, location)
-           VALUES(?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO devices(user_id, site_id, rack_id, area_id, u_start, u_height, mount_face, name, role, category, make, model, status, notes)
+           VALUES(?, ?, NULL, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             user.id,
             device.site_id,
+            device.rack_id == null ? device.area_id : null,
             device.u_height,
             device.mount_face,
             `${device.name} copy`,
@@ -745,8 +889,7 @@ export function dispatch(
             device.make,
             device.model,
             'spare',
-            device.notes,
-            device.location
+            device.notes
           ]
         ).id;
         const interfaces = all<NetInterface>(

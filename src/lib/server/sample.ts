@@ -46,9 +46,19 @@ export function loadSample(userId: number): { siteId: number; rackId: number } {
       'Sample off-site site: a single VPS joined to home over a virtual link.',
       100
     ]).id;
+    const basementAreaId = run(
+      `INSERT INTO areas(user_id, site_id, name, kind, color, notes, sort_order, x, y, w, h)
+       VALUES(?, ?, 'Basement', 'room', '', 'Sample rack area.', 99, 24, 24, 320, 260)`,
+      [userId, homeId]
+    ).id;
+    const cloudAreaId = run(
+      `INSERT INTO areas(user_id, site_id, name, kind, color, notes, sort_order, x, y, w, h)
+       VALUES(?, ?, 'Cloud provider', 'zone', '', 'Sample off-site area.', 99, 24, 24, 320, 220)`,
+      [userId, cloudId]
+    ).id;
     const rackId = run(
-      'INSERT INTO racks(user_id, site_id, name, u_height, notes, sort_order) VALUES(?, ?, ?, ?, ?, ?)',
-      [userId, homeId, 'Main Rack', 12, 'Sample 12U rack.', 99]
+      'INSERT INTO racks(user_id, site_id, area_id, name, u_height, notes, sort_order) VALUES(?, ?, ?, ?, ?, ?, ?)',
+      [userId, homeId, basementAreaId, 'Main Rack', 12, 'Sample 12U rack.', 99]
     ).id;
 
     function addDevice(siteId: number, rack: { u_start: number } | null, fields: SampleDeviceFields): number {
@@ -275,6 +285,7 @@ export function loadSample(userId: number): { siteId: number; rackId: number } {
       mount_face: 'both',
       notes: 'Unplaced off-site host.'
     });
+    run('UPDATE devices SET area_id = ? WHERE id = ?', [cloudAreaId, vpsId]);
     addInterface(vpsId, {
       label: 'wg0',
       medium: 'virtual',

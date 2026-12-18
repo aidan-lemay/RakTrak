@@ -22,7 +22,7 @@
       name: d.name ?? '',
       role: d.role ?? '',
       category: d.category ?? '',
-      location: d.location ?? '',
+      area_id: d.area_id != null ? String(d.area_id) : '',
       make: d.make ?? '',
       model: d.model ?? '',
       u_height: Number(d.u_height) || 1,
@@ -99,6 +99,8 @@
   let dirty = $derived(JSON.stringify(fieldsOf(draft)) !== JSON.stringify(fieldsOf(baseline)));
 
   let site = $derived(ws.sites.find((s) => s.id === device.site_id) || null);
+  let siteAreas = $derived(ws.areas.filter((a) => a.site_id === device.site_id));
+  let deviceArea = $derived(ws.areas.find((a) => a.id === device.area_id) || null);
   let siteRacks = $derived(ws.racks.filter((r) => r.site_id === device.site_id));
   let currentRack = $derived(ws.racks.find((r) => r.id === device.rack_id) || null);
   let unplaced = $derived(device.rack_id == null);
@@ -193,6 +195,7 @@
         command('device.update', {
           id: device.id,
           ...draft,
+          area_id: draft.area_id === '' ? null : Number(draft.area_id),
           u_height: Number(draft.u_height)
         }),
       'Device saved'
@@ -533,7 +536,7 @@
   {#if currentRack}
     {currentRack.name} · U{device.u_start}–U{(device.u_start ?? 1) + device.u_height - 1}
   {:else}
-    Unracked · {site?.name || 'Site'}{#if device.location}{' · '}{device.location}{/if}
+    Unracked · {site?.name || 'Site'}{' · '}{deviceArea?.name || 'Unassigned'}
   {/if}
 {/snippet}
 
@@ -605,15 +608,14 @@
       </div>
       {#if unplaced}
         <label class="field">
-          <span>Location</span>
-          <input
-            class="input"
-            bind:value={draft.location}
-            placeholder="e.g. Attic, Second floor, Desk"
-            maxlength="120"
-            disabled={busy}
-          />
-          <span class="small muted">Where this non-racked device lives. Optional.</span>
+          <span>Area</span>
+          <select class="input" bind:value={draft.area_id} disabled={busy}>
+            <option value="">Unassigned</option>
+            {#each siteAreas as a (a.id)}
+              <option value={String(a.id)}>{a.name}</option>
+            {/each}
+          </select>
+          <span class="small muted">Area where this non-racked device lives. Create or edit areas on the Areas page.</span>
         </label>
       {:else}
         <div class="grid-2">
@@ -678,8 +680,8 @@
         <dt>Site</dt>
         <dd>{site?.name || '—'}</dd>
         {#if unplaced}
-          <dt>Location</dt>
-          <dd>{device.location || 'Unassigned'}</dd>
+          <dt>Area</dt>
+          <dd>{deviceArea?.name || 'Unassigned'}</dd>
         {/if}
         <dt>Device ID</dt>
         <dd class="mono">#{device.id}</dd>

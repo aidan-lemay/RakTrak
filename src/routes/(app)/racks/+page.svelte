@@ -23,13 +23,13 @@
   let mobile = $state(false);
 
   let siteForm = $state({ id: null, name: '', kind: 'home', notes: '' });
-  let rackForm = $state({ id: null, name: '', u_height: 12, notes: '' });
+  let rackForm = $state({ id: null, name: '', u_height: 12, area_id: '', notes: '' });
   let spacerForm = $state({ name: 'Blank', u_height: 1, mount_face: 'front', notes: '' });
   let deviceForm = $state({
     name: '',
     role: '',
     category: 'server',
-    location: '',
+    area_id: '',
     make: '',
     model: '',
     u_height: 1,
@@ -56,22 +56,29 @@
 
   let sites = $derived(ws.sites);
   let site = $derived(sites.find((s) => s.id === siteId) ?? sites[0] ?? null);
+  let siteAreas = $derived(site ? ws.areas.filter((a) => a.site_id === site.id) : []);
   let racks = $derived(site ? ws.racks.filter((r) => r.site_id === site.id) : []);
   let rack = $derived(racks.find((r) => r.id === rackId) ?? racks[0] ?? null);
+  let rackArea = $derived(rack?.area_id != null ? ws.areas.find((a) => a.id === rack.area_id) || null : null);
   let unplaced = $derived(site ? ws.devices.filter((d) => d.site_id === site.id && d.rack_id == null) : []);
   let unrackedGroups = $derived.by(() => {
+    const areaById = new Map(siteAreas.map((a) => [a.id, a]));
     const groups = new Map();
     for (const d of unplaced) {
-      const loc = (d.location || '').trim();
-      const key = loc ? `loc:${loc.toLowerCase()}` : '';
-      if (!groups.has(key)) groups.set(key, { key, label: loc || 'Unassigned', devices: [] });
+      const area = d.area_id != null ? areaById.get(d.area_id) : null;
+      const key = area ? `area:${area.id}` : '';
+      if (!groups.has(key)) {
+        groups.set(key, {
+          key,
+          label: area?.name || 'Unassigned',
+          order: area ? area.sort_order : Number.MAX_SAFE_INTEGER,
+          id: area?.id ?? Number.MAX_SAFE_INTEGER,
+          devices: []
+        });
+      }
       groups.get(key).devices.push(d);
     }
-    return [...groups.values()].sort((a, b) => {
-      if (a.key === '') return 1;
-      if (b.key === '') return -1;
-      return a.label.localeCompare(b.label);
-    });
+    return [...groups.values()].sort((a, b) => a.order - b.order || a.id - b.id || a.label.localeCompare(b.label));
   });
   let device = $derived(ws.devices.find((d) => d.id === deviceId) ?? null);
 
@@ -98,8 +105,8 @@
   function openRackModal(r = null) {
     if (!site) return;
     rackForm = r
-      ? { id: r.id, name: r.name, u_height: r.u_height, notes: r.notes }
-      : { id: null, name: '', u_height: 12, notes: '' };
+      ? { id: r.id, name: r.name, u_height: r.u_height, area_id: r.area_id != null ? String(r.area_id) : '', notes: r.notes }
+      : { id: null, name: '', u_height: 12, area_id: '', notes: '' };
     modal = 'rack';
   }
 
@@ -115,7 +122,7 @@
       name: '',
       role: '',
       category: 'server',
-      location: '',
+      area_id: '',
       make: '',
       model: '',
       u_height: 1,
@@ -156,14 +163,18 @@
     e.preventDefault();
     busy = true;
     try {
+      const rackPayload = {
+        ...rackForm,
+        u_height: Number(rackForm.u_height),
+        area_id: rackForm.area_id === '' ? null : Number(rackForm.area_id)
+      };
       if (rackForm.id) {
-        await command('rack.update', { ...rackForm, u_height: Number(rackForm.u_height) });
+        await command('rack.update', rackPayload);
         notify('Rack updated');
       } else {
         const res = await command('rack.create', {
           site_id: site.id,
-          ...rackForm,
-          u_height: Number(rackForm.u_height)
+          ...rackPayload
         });
         rackId = res.id;
         deviceId = null;
@@ -184,6 +195,7 @@
       const res = await command('device.create', {
         site_id: site.id,
         ...deviceForm,
+        area_id: deviceForm.area_id === '' ? null : Number(deviceForm.area_id),
         u_height: Number(deviceForm.u_height)
       });
       deviceId = res.id;
@@ -488,6 +500,7 @@
             <div class="row">
               <h2>{rack.name}</h2>
               <span class="badge">{rack.u_height}U</span>
+              {#if rackArea}<span class="badge">{rackArea.name}</span>{/if}
             </div>
             <div class="row">
               <div class="segmented" role="group" aria-label="Rack face">
@@ -593,6 +606,15 @@
         <input class="input" type="number" min="1" max="60" bind:value={rackForm.u_height} required />
       </label>
       <label class="field">
+        <span>Area</span>
+        <select class="input" bind:value={rackForm.area_id}>
+          <option value="">Unassigned</option>
+          {#each siteAreas as a (a.id)}
+            <option value={String(a.id)}>{a.name}</option>
+          {/each}
+        </select>
+      </label>
+      <label class="field">
         <span>Notes</span>
         <textarea class="input" rows="3" bind:value={rackForm.notes}></textarea>
       </label>
@@ -674,14 +696,14 @@
         </label>
       </div>
       <label class="field">
-        <span>Location</span>
-        <input
-          class="input"
-          bind:value={deviceForm.location}
-          placeholder="e.g. Attic, Second floor, Desk"
-          maxlength="120"
-        />
-        <span class="small muted">Where this device lives. Leave blank for unassigned.</span>
+        <span>Area</span>
+        <select class="input" bind:value={deviceForm.area_id}>
+          <option value="">Unassigned</option>
+          {#each siteAreas as a (a.id)}
+            <option value={String(a.id)}>{a.name}</option>
+          {/each}
+        </select>
+        <span class="small muted">Where this unracked device lives. Create areas on the Areas page.</span>
       </label>
       <label class="field">
         <span>Notes</span>

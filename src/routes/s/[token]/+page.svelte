@@ -8,6 +8,7 @@
   let faces = $state({});
 
   let siteById = $derived(new Map((data.sites || []).map((s) => [s.id, s])));
+  let areaById = $derived(new Map((data.areas || []).map((a) => [a.id, a])));
   let deviceById = $derived(new Map((data.devices || []).map((d) => [d.id, d])));
   let ifaceById = $derived(new Map((data.interfaces || []).map((i) => [i.id, i])));
   let sectionById = $derived(new Map((data.bay_sections || []).map((s) => [s.id, s])));
@@ -40,19 +41,25 @@
     return (data.connections || []).filter((c) => c.a_interface_id === ifaceId || c.b_interface_id === ifaceId);
   }
 
+  function deviceAreaName(device) {
+    return device?.area_id != null ? areaById.get(device.area_id)?.name || '' : '';
+  }
+
   function peerText(c, ifaceId) {
     const otherId = c.a_interface_id === ifaceId ? c.b_interface_id : c.a_interface_id;
     if (!otherId) return c.external_label || 'External';
     const other = ifaceById.get(otherId);
     const dev = other ? deviceById.get(other.device_id) : null;
-    return `${dev?.name || 'Device'}${dev?.location ? ` (${dev.location})` : ''} · ${other?.label || 'port'}${other?.pair_id != null ? ` (${other.face})` : ''}`;
+    const area = deviceAreaName(dev);
+    return `${dev?.name || 'Device'}${area ? ` (${area})` : ''} · ${other?.label || 'port'}${other?.pair_id != null ? ` (${other.face})` : ''}`;
   }
 
   function connectionEndpoint(ifaceId) {
     const iface = ifaceById.get(ifaceId);
     const dev = iface ? deviceById.get(iface.device_id) : null;
+    const area = deviceAreaName(dev);
     return {
-      device: `${dev?.name || 'Device'}${dev?.location ? ` (${dev.location})` : ''}`,
+      device: `${dev?.name || 'Device'}${area ? ` (${area})` : ''}`,
       iface: `${iface?.label || 'port'}${iface?.pair_id != null ? ` (${iface.face})` : ''}`
     };
   }
@@ -66,7 +73,10 @@
     if (rack && device.u_start != null) {
       return `${rack.name} · U${device.u_start}–U${device.u_start + device.u_height - 1}`;
     }
-    if (device.rack_id == null) return `Unracked${device.location ? ` · ${device.location}` : ''}`;
+    if (device.rack_id == null) {
+      const area = deviceAreaName(device);
+      return `Unracked${area ? ` · ${area}` : ''}`;
+    }
     return null;
   }
 
@@ -76,14 +86,23 @@
     const groups = new Map();
     for (const d of list) {
       const racked = d.rack_id != null;
-      const loc = (d.location || '').trim();
-      const key = racked ? '__racked' : loc ? `loc:${loc.toLowerCase()}` : '__unassigned';
-      const title = racked ? 'Racked' : loc || 'Unassigned';
-      const rank = racked ? 2 : loc ? 0 : 1;
-      if (!groups.has(key)) groups.set(key, { key, title, rank, devices: [] });
+      const area = racked ? null : d.area_id != null ? areaById.get(d.area_id) : null;
+      const key = racked ? '__racked' : area ? `area:${area.id}` : '__unassigned';
+      const title = racked ? 'Racked' : area?.name || 'Unassigned';
+      const rank = racked ? 2 : area ? 0 : 1;
+      if (!groups.has(key)) {
+        groups.set(key, {
+          key,
+          title,
+          rank,
+          order: area ? area.sort_order : Number.MAX_SAFE_INTEGER,
+          id: area?.id ?? Number.MAX_SAFE_INTEGER,
+          devices: []
+        });
+      }
       groups.get(key).devices.push(d);
     }
-    return [...groups.values()].sort((a, b) => a.rank - b.rank || a.title.localeCompare(b.title));
+    return [...groups.values()].sort((a, b) => a.rank - b.rank || a.order - b.order || a.id - b.id || a.title.localeCompare(b.title));
   });
 
   function templateKindLabel(kind) {
@@ -222,7 +241,7 @@
         <span class="section-title">Placement</span>
         <div class="row">
           <span>Unracked</span>
-          {#if sharedDevice.location}<span class="badge">{sharedDevice.location}</span>{/if}
+          {#if deviceAreaName(sharedDevice)}<span class="badge">{deviceAreaName(sharedDevice)}</span>{/if}
         </div>
       </div>
     {/if}
