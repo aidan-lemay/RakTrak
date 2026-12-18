@@ -360,6 +360,7 @@ function readDriveInput(
   existing: Drive | null
 ): {
   bay_id: number | null;
+  area_id: number | null;
   pool_id: number | null;
   vdev_id: number | null;
   label: string;
@@ -378,6 +379,12 @@ function readDriveInput(
   const bayId = asOptionalInt(payload.bay_id, 'bay');
   const poolId = asOptionalInt(payload.pool_id, 'pool');
   const vdevId = resolveVdevId(poolId, payload.vdev_id, existing);
+  let areaId: number | null = null;
+  if (bayId == null) {
+    const rawArea = payload.area_id !== undefined ? payload.area_id : existing?.area_id;
+    areaId = asOptionalInt(rawArea, 'area');
+    if (areaId != null) ownedArea(userId, areaId);
+  }
   let baySite: number | null = null;
   if (bayId != null) baySite = bayLocation(userId, bayId).site_id;
   let poolSite: number | null = null;
@@ -406,6 +413,7 @@ function readDriveInput(
   }
   return {
     bay_id: bayId,
+    area_id: areaId,
     pool_id: poolId,
     vdev_id: vdevId,
     label: asStr(payload.label ?? '', 'label', 120),
@@ -621,6 +629,7 @@ export function dispatch(
       tx(() => {
         run('UPDATE racks SET area_id = NULL WHERE area_id = ? AND user_id = ?', [id, user.id]);
         run('UPDATE devices SET area_id = NULL WHERE area_id = ? AND user_id = ?', [id, user.id]);
+        run('UPDATE drives SET area_id = NULL WHERE area_id = ? AND user_id = ?', [id, user.id]);
         run('DELETE FROM areas WHERE id = ? AND user_id = ?', [id, user.id]);
       });
       return { data: { id } };
@@ -1287,12 +1296,13 @@ export function dispatch(
       const user = requireUser(ctx);
       const input = readDriveInput(user.id, payload, null);
       const id = run(
-        `INSERT INTO drives(user_id, bay_id, pool_id, vdev_id, label, make, model, serial, capacity_gb, media, interface,
+        `INSERT INTO drives(user_id, bay_id, area_id, pool_id, vdev_id, label, make, model, serial, capacity_gb, media, interface,
          form_factor, status, filesystem, role, notes)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           user.id,
           input.bay_id,
+          input.area_id,
           input.pool_id,
           input.vdev_id,
           input.label,
@@ -1317,11 +1327,12 @@ export function dispatch(
       const existing = ownedDrive(user.id, id);
       const input = readDriveInput(user.id, payload, existing);
       run(
-        `UPDATE drives SET bay_id = ?, pool_id = ?, vdev_id = ?, label = ?, make = ?, model = ?, serial = ?, capacity_gb = ?,
+        `UPDATE drives SET bay_id = ?, area_id = ?, pool_id = ?, vdev_id = ?, label = ?, make = ?, model = ?, serial = ?, capacity_gb = ?,
          media = ?, interface = ?, form_factor = ?, status = ?, filesystem = ?, role = ?, notes = ?
          WHERE id = ? AND user_id = ?`,
         [
           input.bay_id,
+          input.area_id,
           input.pool_id,
           input.vdev_id,
           input.label,
@@ -1347,6 +1358,18 @@ export function dispatch(
       const id = asInt(payload.id, 'drive id');
       ownedDrive(user.id, id);
       run('UPDATE drives SET bay_id = NULL WHERE id = ? AND user_id = ?', [id, user.id]);
+      return { data: { id } };
+    }
+    case 'drive.setArea': {
+      const user = requireUser(ctx);
+      const id = asInt(payload.id, 'drive id');
+      const drive = ownedDrive(user.id, id);
+      if (drive.bay_id != null) {
+        throw new CommandError('Pull this drive from its bay before storing it in an area');
+      }
+      const areaId = asOptionalInt(payload.area_id, 'area');
+      if (areaId != null) ownedArea(user.id, areaId);
+      run('UPDATE drives SET area_id = ? WHERE id = ? AND user_id = ?', [areaId, id, user.id]);
       return { data: { id } };
     }
     case 'drive.delete': {

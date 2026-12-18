@@ -80,6 +80,10 @@
     return null;
   }
 
+  let storedDrives = $derived(
+    (data.drives || []).filter((d) => d.bay_id == null && d.area_id != null)
+  );
+
   let deviceGroups = $derived.by(() => {
     const list = data.devices || [];
     if (data.type !== 'site') return [{ key: 'all', title: null, devices: list }];
@@ -332,6 +336,55 @@
       </section>
     {/if}
 
+    {#if storedDrives.length > 0}
+      <section class="stack">
+        <h2>Stored drives</h2>
+        <div class="card flush">
+          <div class="table-wrap">
+            <table class="table">
+              <thead>
+                <tr>
+                  <th>Drive</th>
+                  <th>Stored in</th>
+                  <th>Size</th>
+                  <th>Pool / use</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {#each storedDrives as d (d.id)}
+                  {@const area = d.area_id != null ? areaById.get(d.area_id) : null}
+                  {@const pool = d.pool_id != null ? poolById.get(d.pool_id) : null}
+                  <tr>
+                    <td>
+                      <div class="strong">{d.label || d.model || 'Drive'}</div>
+                      <div class="small muted">
+                        {[d.make, d.model].filter(Boolean).join(' ')}{d.role ? ` · ${d.role}` : ''}
+                      </div>
+                      {#if d.notes}<div class="small notes">{d.notes}</div>{/if}
+                    </td>
+                    <td><span class="badge">{area?.name || 'Area'}</span></td>
+                    <td class="nowrap">{formatGb(d.capacity_gb)}</td>
+                    <td>
+                      {#if pool}
+                        <span class="badge accent">{pool.name}</span>
+                        {#if driveState(d).key === 'missing'}<span class="badge err">missing</span>{/if}
+                      {:else if d.filesystem}
+                        <span class="small muted">{d.filesystem}</span>
+                      {:else}
+                        <span class="muted">—</span>
+                      {/if}
+                    </td>
+                    <td><span class="badge">{d.status}</span></td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    {/if}
+
     {#if (data.pools || []).length > 0}
       <section class="stack">
         <h2>Pools</h2>
@@ -424,7 +477,7 @@
       </section>
     {/if}
 
-    {#if (data.devices || []).length === 0 && (data.pools || []).length === 0 && (data.connections || []).length === 0 && (data.racks || []).length === 0}
+    {#if (data.devices || []).length === 0 && (data.pools || []).length === 0 && (data.connections || []).length === 0 && (data.racks || []).length === 0 && storedDrives.length === 0}
       <div class="card empty">Nothing shared here yet.</div>
     {/if}
   {/if}

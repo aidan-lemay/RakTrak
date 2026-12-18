@@ -92,6 +92,10 @@
         const device = section ? deviceById.get(section.device_id) : null;
         if (device && scopedSiteIds.has(device.site_id)) return true;
       }
+      if (drive.area_id != null) {
+        const area = areaById.get(drive.area_id);
+        if (area && scopedSiteIds.has(area.site_id)) return true;
+      }
       return drive.pool_id != null && scopedPoolIds.has(drive.pool_id);
     });
   });
@@ -252,7 +256,8 @@
           id: area.id,
           name: area.name,
           unrackedCount: unracked.filter((d) => d.area_id === area.id).length,
-          rackCount: siteRacks.filter((r) => r.area_id === area.id).length
+          rackCount: siteRacks.filter((r) => r.area_id === area.id).length,
+          driveCount: ws.drives.filter((d) => d.bay_id == null && d.area_id === area.id).length
         })),
         unassignedCount: unracked.filter((d) => d.area_id == null || !validAreaIds.has(d.area_id)).length
       };
@@ -432,7 +437,8 @@
             {#each summary.areas as area (area.id)}
               <span class="chip">
                 <strong>{area.name}</strong> · {area.unrackedCount} device{area.unrackedCount === 1 ? '' : 's'}{#if area.rackCount > 0}
-                  · {area.rackCount} rack{area.rackCount === 1 ? '' : 's'}{/if}
+                  · {area.rackCount} rack{area.rackCount === 1 ? '' : 's'}{/if}{#if area.driveCount > 0}
+                  · {area.driveCount} drive{area.driveCount === 1 ? '' : 's'}{/if}
               </span>
             {/each}
             {#if summary.unassignedCount > 0}

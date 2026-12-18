@@ -56,6 +56,11 @@ export function loadSample(userId: number): { siteId: number; rackId: number } {
        VALUES(?, ?, 'Cloud provider', 'zone', '', 'Sample off-site area.', 99, 24, 24, 320, 220)`,
       [userId, cloudId]
     ).id;
+    const spareShelfId = run(
+      `INSERT INTO areas(user_id, site_id, name, kind, color, notes, sort_order, x, y, w, h)
+       VALUES(?, ?, 'Spare shelf', 'shelf', '', 'Sample storage shelf for loose drives.', 100, 368, 24, 260, 200)`,
+      [userId, homeId]
+    ).id;
     const rackId = run(
       'INSERT INTO racks(user_id, site_id, area_id, name, u_height, notes, sort_order) VALUES(?, ?, ?, ?, ?, ?, ?)',
       [userId, homeId, basementAreaId, 'Main Rack', 12, 'Sample 12U rack.', 99]
@@ -255,10 +260,11 @@ export function loadSample(userId: number): { siteId: number; rackId: number } {
       );
     }
     run(
-      `INSERT INTO drives(user_id, bay_id, pool_id, label, make, model, serial, capacity_gb, media, interface,
-       form_factor, status, filesystem, role, notes) VALUES(?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO drives(user_id, bay_id, area_id, pool_id, label, make, model, serial, capacity_gb, media, interface,
+       form_factor, status, filesystem, role, notes) VALUES(?, NULL, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         userId,
+        spareShelfId,
         'cold-spare',
         'Seagate',
         'Exos X16',

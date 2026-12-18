@@ -4,7 +4,7 @@
   import { command } from '$lib/api';
   import Modal from '$lib/components/Modal.svelte';
   import DeviceInspector from '$lib/components/DeviceInspector.svelte';
-  import { areaKindLabel } from '$lib/format';
+  import { areaKindLabel, driveState, formatGb } from '$lib/format';
   import { AREA_KINDS } from '$lib/types';
 
   let { data } = $props();
@@ -72,6 +72,10 @@
     return siteRacks.filter((r) => r.area_id === areaId);
   }
 
+  function drivesInArea(areaId) {
+    return ws.drives.filter((d) => d.bay_id == null && d.area_id === areaId);
+  }
+
   function rackDeviceCount(rackId) {
     return siteDevices.filter((d) => d.rack_id === rackId).length;
   }
@@ -82,6 +86,7 @@
 
   let unassignedDevices = $derived(unrackedDevices.filter((d) => d.area_id == null || !areaById.has(d.area_id)));
   let unassignedRacks = $derived(siteRacks.filter((r) => r.area_id == null || !areaById.has(r.area_id)));
+  let unassignedDrives = $derived(ws.drives.filter((d) => d.bay_id == null && d.area_id == null));
 
   function boxPos(area) {
     return liveLayout[area.id] ?? { x: area.x, y: area.y, w: area.w, h: area.h };
@@ -148,7 +153,7 @@
 
   async function deleteArea() {
     if (!areaForm.id) return;
-    if (!confirm(`Delete area "${areaForm.name}"? Its devices and racks become unassigned.`)) return;
+    if (!confirm(`Delete area "${areaForm.name}"? Its devices, racks, and stored drives become unassigned.`)) return;
     busy = true;
     try {
       await command('area.delete', { id: areaForm.id });
@@ -186,6 +191,19 @@
     }
   }
 
+  function startDriveDrag(e, drive) {
+    if (mobile) {
+      e.preventDefault();
+      return;
+    }
+    const name = drive.label || drive.model || drive.serial || 'Drive';
+    dragging = { kind: 'drive', id: drive.id, name };
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', name);
+    }
+  }
+
   function endDrag() {
     dragging = null;
     dragOverTarget = '';
@@ -212,6 +230,8 @@
     try {
       if (drag.kind === 'device') {
         await command('device.setArea', { id: drag.id, area_id: areaId });
+      } else if (drag.kind === 'drive') {
+        await command('drive.setArea', { id: drag.id, area_id: areaId });
       } else {
         await command('rack.setArea', { id: drag.id, area_id: areaId });
       }
@@ -290,7 +310,7 @@
 <div class="page-head">
   <div>
     <h1>Areas</h1>
-    <p class="sub">Box gear into the places it lives. Drag devices and racks between boxes to reassign them.</p>
+    <p class="sub">Box gear into the places it lives. Drag devices, racks, and drives between boxes to reassign them.</p>
   </div>
   <div class="row edit-only">
     {#if site}
@@ -352,6 +372,7 @@
               {@const pos = boxPos(area)}
               {@const areaDevices = devicesInArea(area.id)}
               {@const areaRacks = racksInArea(area.id)}
+              {@const areaDrives = drivesInArea(area.id)}
               <section
                 class="area-box"
                 class:drag-over={dragOverTarget === String(area.id)}
@@ -371,7 +392,8 @@
                   <div class="row tight">
                     <span class="small muted box-count">
                       {areaRacks.length} {areaRacks.length === 1 ? 'rack' : 'racks'} · {areaDevices.length}
-                      {areaDevices.length === 1 ? 'device' : 'devices'}
+                      {areaDevices.length === 1 ? 'device' : 'devices'}{#if areaDrives.length > 0}
+                        · {areaDrives.length} {areaDrives.length === 1 ? 'drive' : 'drives'}{/if}
                     </span>
                     <button class="btn ghost sm edit-only" onclick={() => openAreaModal(area)} disabled={busy}>Edit</button>
                   </div>
@@ -425,8 +447,26 @@
                       {/each}
                     </div>
                   {/if}
-                  {#if areaRacks.length === 0 && areaDevices.length === 0}
-                    <div class="box-empty small muted">Drop devices or racks here.</div>
+                  {#if areaDrives.length > 0}
+                    <div class="drive-chips">
+                      {#each areaDrives as d (d.id)}
+                        <div
+                          class="drive-chip"
+                          class:editable={!mobile}
+                          draggable={!mobile}
+                          role="group"
+                          ondragstart={(e) => startDriveDrag(e, d)}
+                          ondragend={endDrag}
+                        >
+                          <span class="drive-name">{d.label || d.model || d.serial || 'Drive'}</span>
+                          {#if d.capacity_gb}<span class="small muted">{formatGb(d.capacity_gb)}</span>{/if}
+                          {#if driveState(d).key === 'missing'}<span class="badge warn">missing</span>{/if}
+                        </div>
+                      {/each}
+                    </div>
+                  {/if}
+                  {#if areaRacks.length === 0 && areaDevices.length === 0 && areaDrives.length === 0}
+                    <div class="box-empty small muted">Drop devices, racks, or drives here.</div>
                   {/if}
                 </div>
                 <div
@@ -441,7 +481,7 @@
         </div>
         {#if !mobile}
           <p class="small muted board-hint">
-            Drag box headers to move areas, the corner grip to resize, and device tiles or rack chips between boxes.
+            Drag box headers to move areas, the corner grip to resize, and device, drive, or rack chips between boxes.
           </p>
         {/if}
       {/if}
@@ -459,7 +499,8 @@
             <h2>Unassigned</h2>
             <span class="small muted">
               {unassignedRacks.length} {unassignedRacks.length === 1 ? 'rack' : 'racks'} · {unassignedDevices.length}
-              {unassignedDevices.length === 1 ? 'device' : 'devices'}
+              {unassignedDevices.length === 1 ? 'device' : 'devices'}{#if unassignedDrives.length > 0}
+                · {unassignedDrives.length} {unassignedDrives.length === 1 ? 'drive' : 'drives'}{/if}
             </span>
           </div>
         </div>
@@ -510,10 +551,27 @@
             {/each}
           </div>
         {/if}
-        {#if unassignedRacks.length === 0 && unassignedDevices.length === 0}
+        {#if unassignedDrives.length > 0}
+          <div class="drive-chips">
+            {#each unassignedDrives as d (d.id)}
+              <div
+                class="drive-chip"
+                class:editable={!mobile}
+                draggable={!mobile}
+                role="group"
+                ondragstart={(e) => startDriveDrag(e, d)}
+                ondragend={endDrag}
+              >
+                <span class="drive-name">{d.label || d.model || d.serial || 'Drive'}</span>
+                {#if d.capacity_gb}<span class="small muted">{formatGb(d.capacity_gb)}</span>{/if}
+              </div>
+            {/each}
+          </div>
+        {/if}
+        {#if unassignedRacks.length === 0 && unassignedDevices.length === 0 && unassignedDrives.length === 0}
           <div class="empty">Everything is assigned to an area.</div>
         {/if}
-        {#if !mobile && (unassignedRacks.length > 0 || unassignedDevices.length > 0)}
+        {#if !mobile && (unassignedRacks.length > 0 || unassignedDevices.length > 0 || unassignedDrives.length > 0)}
           <p class="small muted unassigned-hint">Drag items into an area box, or drop items here to unassign them.</p>
         {/if}
       </section>
@@ -532,7 +590,7 @@
         {/key}
       {:else}
         <div class="card hint-card">
-          <p class="small muted">Select a device to inspect it. Drag devices and racks between area boxes to reassign them.</p>
+          <p class="small muted">Select a device to inspect it. Drag devices, racks, and drives between area boxes to reassign them.</p>
         </div>
       {/if}
     </div>
@@ -744,6 +802,33 @@
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
+  }
+
+  .drive-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .drive-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    background: var(--surface-2);
+    font-size: 12px;
+    color: var(--fg-2);
+  }
+
+  .drive-chip.editable {
+    cursor: grab;
+  }
+
+  .drive-name {
+    font-weight: 600;
+    color: var(--fg);
   }
 
   .rack-chip {

@@ -6,6 +6,7 @@
   let { ws, drive = null, bayId = null, onclose = () => {}, onnotify = () => {} } = $props();
 
   let bay_id = $state(drive?.bay_id ?? bayId ?? 0);
+  let area_id = $state(drive?.area_id ?? 0);
   let pool_id = $state(drive?.pool_id ?? 0);
   let vdev_id = $state(drive?.vdev_id ?? 0);
   let label = $state(drive?.label ?? '');
@@ -39,6 +40,16 @@
       .sort((a, b) => a.label.localeCompare(b.label))
   );
 
+  let siteById = $derived(new Map(ws.sites.map((s) => [s.id, s])));
+  let areaOptions = $derived(
+    ws.areas
+      .map((a) => ({
+        id: a.id,
+        label: `${a.name} · ${siteById.get(a.site_id)?.name || 'Site'}`,
+        sort: [siteById.get(a.site_id)?.name || '', a.name].join(' ')
+      }))
+      .sort((a, b) => a.sort.localeCompare(b.sort))
+  );
   let poolOptions = $derived(
     ws.pools.map((p) => ({
       id: p.id,
@@ -72,6 +83,7 @@
     try {
       const payload = {
         bay_id: bay_id ? Number(bay_id) : null,
+        area_id: bay_id ? null : area_id ? Number(area_id) : null,
         pool_id: pool_id ? Number(pool_id) : null,
         vdev_id: pool_id && vdev_id ? Number(vdev_id) : null,
         label,
@@ -137,7 +149,10 @@
 <form class="stack" onsubmit={submit}>
   {#if error}<div class="notice error">{error}</div>{/if}
   {#if isMissing}
-    <div class="notice">This drive is a pool member but is not in a bay — it is marked missing. Pick a bay to reinstall it.</div>
+    <div class="notice">
+      This drive is a pool member but is not in a bay — it is marked missing. Pick a bay to reinstall it, or choose a
+      storage area to record where the pulled drive is kept.
+    </div>
   {/if}
   <div class="grid-2">
     <label class="field">
@@ -155,6 +170,15 @@
       </select>
     </label>
   </div>
+  {#if !Number(bay_id)}
+    <label class="field">
+      <span>Storage area / shelf</span>
+      <select class="input" bind:value={area_id} disabled={busy}>
+        <option value={0}>None (loose inventory)</option>
+        {#each areaOptions as area (area.id)}<option value={area.id}>{area.label}</option>{/each}
+      </select>
+    </label>
+  {/if}
   {#if pool_id}
     <label class="field">
       <span>Vdev / array</span>

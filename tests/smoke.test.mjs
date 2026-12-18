@@ -657,13 +657,37 @@ async function main() {
       media: 'hdd'
     });
     const looseDrive = await admin.cmd('drive.create', { label: 'spare-1', serial: 'SN-003', capacity_gb: 8000, media: 'ssd' });
+    const drawerArea = await admin.cmd('area.create', { site_id: homeSite.id, name: 'Spare drawer', kind: 'drawer' });
+    const storedDrive = await admin.cmd('drive.create', {
+      area_id: drawerArea.id,
+      label: 'cold-spare',
+      serial: 'SN-SPARE',
+      capacity_gb: 4000,
+      media: 'ssd',
+      status: 'spare'
+    });
+    let wsStored = await admin.exportData();
+    assert.equal(wsStored.drives.find((d) => d.id === storedDrive.id).area_id, drawerArea.id);
+    assert.equal(wsStored.drives.find((d) => d.id === storedDrive.id).bay_id, null);
+    await admin.cmd('drive.setArea', { id: looseDrive.id, area_id: drawerArea.id });
+    wsStored = await admin.exportData();
+    assert.equal(wsStored.drives.find((d) => d.id === looseDrive.id).area_id, drawerArea.id);
+    await admin.cmd('drive.setArea', { id: looseDrive.id, area_id: null });
+    await admin.cmdFail('drive.setArea', { id: drive1.id, area_id: drawerArea.id }, 400);
+    const tempDriveArea = await admin.cmd('area.create', { site_id: homeSite.id, name: 'Temp drive area', kind: 'drawer' });
+    const tempStored = await admin.cmd('drive.create', { area_id: tempDriveArea.id, label: 'temp-stored', serial: 'SN-TEMP-ST' });
+    await admin.cmd('area.delete', { id: tempDriveArea.id });
+    const afterStoredAreaDelete = await admin.exportData();
+    assert.equal(afterStoredAreaDelete.drives.find((d) => d.id === tempStored.id).area_id, null);
     await admin.cmdFail('drive.update', { id: looseDrive.id, bay_id: null, pool_id: tank.id, label: 'spare-1', serial: 'SN-003', capacity_gb: 8000, media: 'ssd' }, 400);
     await admin.cmdFail('drive.delete', { id: drive1.id }, 400);
     await admin.cmd('drive.pull', { id: drive1.id });
+    await admin.cmd('drive.setArea', { id: drive1.id, area_id: drawerArea.id });
     let ws2 = await admin.exportData();
     let pulled = ws2.drives.find((d) => d.id === drive1.id);
     assert.equal(pulled.bay_id, null);
     assert.equal(pulled.pool_id, tank.id);
+    assert.equal(pulled.area_id, drawerArea.id);
     const reinstallPayload = {
       id: drive1.id,
       bay_id: bayIds[0],
@@ -682,6 +706,10 @@ async function main() {
       notes: pulled.notes
     };
     await admin.cmd('drive.update', reinstallPayload);
+    ws2 = await admin.exportData();
+    const reinstalled = ws2.drives.find((d) => d.id === drive1.id);
+    assert.equal(reinstalled.bay_id, bayIds[0]);
+    assert.equal(reinstalled.area_id, null);
     // Cross-site pool member rejected.
     const cloudBays = await admin.cmd('baySection.create', {
       device_id: cloudDev.id,
@@ -697,6 +725,17 @@ async function main() {
     const cloudBayId = ws2.bays.find((b) => b.section_id === cloudBays.id).id;
     const crossSite = await admin.cmdFail('drive.update', { ...reinstallPayload, bay_id: cloudBayId }, 400);
     assert.match(crossSite.message, /same site/);
+    const bayDrive = await admin.cmd('drive.create', {
+      bay_id: cloudBayId,
+      area_id: drawerArea.id,
+      label: 'cloud-installed',
+      serial: 'SN-CLOUD-INSTALLED',
+      capacity_gb: 1000
+    });
+    const afterBayDrive = await admin.exportData();
+    const installedCloud = afterBayDrive.drives.find((d) => d.id === bayDrive.id);
+    assert.equal(installedCloud.bay_id, cloudBayId);
+    assert.equal(installedCloud.area_id, null);
 
     // Pool vdevs and RAID layouts.
     const mediaPool = await admin.cmd('pool.create', {
@@ -892,6 +931,8 @@ async function main() {
     assert.equal(pubSite.status, 200);
     assert.ok(pubSite.body.includes('Home'));
     assert.ok(pubSite.body.includes('Attic')); // unracked devices grouped by area
+    assert.ok(pubSite.body.includes('Spare drawer'));
+    assert.ok(pubSite.body.includes('cold-spare'));
     assert.ok(!pubSite.body.includes('vps-1')); // belongs to another site
 
     const shareTpl = await admin.cmd('share.create', { resource_type: 'template', resource_id: rackTpl.id });
@@ -925,7 +966,7 @@ async function main() {
     // Backup export/import round-trip after sharing.
     const backup = await admin.exportData();
     assert.equal(backup.format, 'raktrak-backup');
-    assert.equal(backup.version, 4);
+    assert.equal(backup.version, 5);
     const before = {
       sites: backup.sites.length,
       areas: backup.areas.length,
@@ -959,6 +1000,9 @@ async function main() {
     assert.ok(restoredAttic);
     assert.equal(restored.devices.find((d) => d.name === 'extra-peer').area_id, restoredAttic.id);
     assert.equal(restored.devices.find((d) => d.name === 'vps-1').area_id, restored.areas.find((a) => a.name === 'Cloud provider').id);
+    const restoredDrawer = restored.areas.find((a) => a.name === 'Spare drawer');
+    assert.ok(restoredDrawer);
+    assert.equal(restored.drives.find((d) => d.label === 'cold-spare').area_id, restoredDrawer.id);
     assert.equal((await admin.page('/shares')).body.includes('No public links yet.'), true);
     await admin.cmdFail('backup.import', { data: { format: 'nope' } }, 400);
     await admin.cmdFail('backup.import', { data: { format: 'raktrak-backup', version: 1 } }, 400);
@@ -1060,6 +1104,11 @@ async function main() {
     const v3Peer = v3Ws.devices.find((d) => d.name === 'extra-peer');
     assert.ok(v3Peer.area_id != null);
     assert.equal(v3Ws.areas.find((a) => a.id === v3Peer.area_id).name, 'Attic');
+    // Backup v4 compatibility: accepts the file but ignores stored drive areas.
+    const v4Imported = await admin.cmd('backup.import', { data: { ...backup, version: 4 } });
+    assert.equal(v4Imported.summary.drives, backup.drives.length);
+    const v4Ws = await admin.exportData();
+    assert.ok(v4Ws.drives.every((d) => d.area_id == null));
 
     // Sample data.
     const sample = await admin.cmd('sample.load');
@@ -1071,6 +1120,9 @@ async function main() {
     assert.ok(withSample.racks.some((r) => r.name === 'Main Rack' && r.u_height === 12));
     assert.ok(withSample.devices.some((d) => d.name === 'truenas-01' && d.u_height === 3));
     assert.ok(withSample.drives.some((d) => d.pool_id != null && d.bay_id != null));
+    const sampleShelf = withSample.areas.find((a) => a.name === 'Spare shelf' && a.kind === 'shelf');
+    assert.ok(sampleShelf);
+    assert.equal(withSample.drives.find((d) => d.serial === 'SAMPLE-SPARE-01').area_id, sampleShelf.id);
     assert.ok(
       withSample.connections.some((c) => c.link_kind === 'virtual' && c.protocol === 'WireGuard'),
       'sample virtual link missing'

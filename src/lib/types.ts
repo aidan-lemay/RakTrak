@@ -123,6 +123,7 @@ export interface Drive {
   id: number;
   user_id: number;
   bay_id: number | null;
+  area_id: number | null;
   pool_id: number | null;
   vdev_id: number | null;
   label: string;
@@ -200,7 +201,7 @@ export interface DeviceWithChildren extends Device {
 }
 
 export const SITE_KINDS = ['home', 'remote', 'cloud', 'colo', 'other'] as const;
-export const AREA_KINDS = ['zone', 'room', 'floor', 'other'] as const;
+export const AREA_KINDS = ['zone', 'room', 'floor', 'shelf', 'drawer', 'other'] as const;
 export const DEVICE_CATEGORIES = [
   'server',
   'network',

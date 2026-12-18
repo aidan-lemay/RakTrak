@@ -30,6 +30,7 @@
   let siteById = $derived(new Map(ws.sites.map((s) => [s.id, s])));
   let sectionById = $derived(new Map(ws.bay_sections.map((s) => [s.id, s])));
   let bayById = $derived(new Map(ws.bays.map((b) => [b.id, b])));
+  let areaById = $derived(new Map(ws.areas.map((a) => [a.id, a])));
   let poolById = $derived(new Map(ws.pools.map((p) => [p.id, p])));
 
   function bayInfo(bayId) {
@@ -43,9 +44,16 @@
 
   function driveSummary(d) {
     const info = bayInfo(d.bay_id);
+    const area = d.area_id != null ? areaById.get(d.area_id) : null;
+    const areaSite = area ? siteById.get(area.site_id) : null;
     return {
       state: driveState(d),
-      location: info ? `${info.device?.name || 'Device'} · ${info.section?.name || 'Bays'} · ${info.bay.label}` : null,
+      location: info
+        ? `${info.device?.name || 'Device'} · ${info.section?.name || 'Bays'} · ${info.bay.label}`
+        : area
+          ? `${area.name}${areaSite ? ` · ${areaSite.name}` : ''}`
+          : null,
+      area,
       pool: d.pool_id ? poolById.get(d.pool_id) : null
     };
   }
@@ -79,12 +87,12 @@
 
   let filtered = $derived.by(() => {
     const q = query.trim().toLowerCase();
-    return summaries.filter(({ drive: d, state, pool }) => {
+    return summaries.filter(({ drive: d, state, pool, location }) => {
       if (stateFilter !== 'all' && state.key !== stateFilter) return false;
       if (poolFilter === 'none' && d.pool_id != null) return false;
       if (poolFilter !== 'all' && poolFilter !== 'none' && d.pool_id !== Number(poolFilter)) return false;
       if (!q) return true;
-      const hay = [d.label, d.make, d.model, d.serial, d.role, d.filesystem, state.label, pool?.name || '']
+      const hay = [d.label, d.make, d.model, d.serial, d.role, d.filesystem, state.label, pool?.name || '', location || '']
         .join(' ')
         .toLowerCase();
       return hay.includes(q);
@@ -184,7 +192,7 @@
   </div>
   <div class="stat">
     <div class="stat-value">{stats.unassigned}<span class="muted"> loose · {stats.missing} missing</span></div>
-    <div class="stat-label">Unassigned / missing members</div>
+    <div class="stat-label">Loose or missing drives</div>
   </div>
 </div>
 
@@ -239,6 +247,7 @@
                 <td>
                   {#if location}
                     <span>{location}</span>
+                    {#if state.key === 'missing'}<span class="badge warn">missing</span>{/if}
                   {:else}
                     <span class="badge" class:warn={state.key === 'missing'}>{state.label}</span>
                   {/if}
@@ -331,7 +340,12 @@
                     <span class="mono">{info?.bay.label || driveState(m).label}</span>
                     <span>{m.label || m.model || 'Drive'}</span>
                     <span class="muted">{formatGb(m.capacity_gb)}</span>
-                    {#if !m.bay_id}<span class="badge err">missing</span>{/if}
+                    {#if !m.bay_id}
+                      <span class="badge err">missing</span>
+                      {#if m.area_id != null && areaById.get(m.area_id)}
+                        <span class="badge">{areaById.get(m.area_id).name}</span>
+                      {/if}
+                    {/if}
                   </div>
                 {/each}
               </div>

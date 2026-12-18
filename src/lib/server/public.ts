@@ -189,8 +189,6 @@ export function getPublicShare(token: string): Record<string, unknown> | null {
       ])
     );
   }
-  const drives = [...new Map(driveRows.map((d) => [d.id, d])).values()];
-
   const areaRows: Area[] = [];
   if (share.resource_type === 'site') {
     for (const siteId of siteIds) {
@@ -213,6 +211,17 @@ export function getPublicShare(token: string): Record<string, unknown> | null {
     }
   }
   const areas = [...new Map(areaRows.map((a) => [a.id, a])).values()];
+
+  const areaIds = areas.map((a) => a.id);
+  if (areaIds.length) {
+    driveRows.push(
+      ...all<Drive>(
+        `SELECT * FROM drives WHERE user_id = ? AND bay_id IS NULL AND area_id IN (${inList(areaIds)}) ORDER BY id`,
+        [owner, ...areaIds]
+      )
+    );
+  }
+  const drives = [...new Map(driveRows.map((d) => [d.id, d])).values()];
 
   const userConnections = all<Connection>('SELECT * FROM connections WHERE user_id = ? ORDER BY id', [owner]);
   const connections: Row[] = [];

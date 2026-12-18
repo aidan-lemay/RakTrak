@@ -20,6 +20,8 @@ export function areaKindLabel(kind: string): string {
     zone: 'Zone',
     room: 'Room',
     floor: 'Floor',
+    shelf: 'Shelf',
+    drawer: 'Drawer',
     other: 'Other'
   };
   return map[kind] || kind;

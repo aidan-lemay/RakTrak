@@ -61,7 +61,7 @@ export function exportBackup(userId: number): Record<string, unknown> {
   const ws = getWorkspace(userId);
   return {
     format: 'raktrak-backup',
-    version: 4,
+    version: 5,
     exported_at: new Date().toISOString(),
     sites: stripUser(ws.sites),
     areas: stripUser(ws.areas),
@@ -92,8 +92,11 @@ export function importBackup(userId: number, raw: unknown): Record<string, numbe
   }
   const data = raw as R;
   const version = int(data.version, 0);
-  if (data.format !== 'raktrak-backup' || (version !== 1 && version !== 2 && version !== 3 && version !== 4)) {
-    throw new CommandError('Unsupported backup file. Expected a RakTrak backup (version 1, 2, 3, or 4).');
+  if (
+    data.format !== 'raktrak-backup' ||
+    (version !== 1 && version !== 2 && version !== 3 && version !== 4 && version !== 5)
+  ) {
+    throw new CommandError('Unsupported backup file. Expected a RakTrak backup (version 1–5).');
   }
 
   const sites = list(data.sites, 'sites');
@@ -422,6 +425,8 @@ export function importBackup(userId: number, raw: unknown): Record<string, numbe
       const mappedBay = bayMap.get(int(row.bay_id, 0)) ?? null;
       const bayId = mappedBay && !usedBays.has(mappedBay) ? mappedBay : null;
       if (bayId) usedBays.add(bayId);
+      const mappedArea =
+        version >= 5 && bayId == null ? areaMap.get(int(row.area_id, 0)) ?? null : null;
       const mappedPool = poolMap.get(int(row.pool_id, 0)) ?? null;
       let mappedVdev = vdevMap.get(int(row.vdev_id, 0)) ?? null;
       if (mappedVdev != null && mappedPool != null && vdevPoolMap.get(mappedVdev) !== mappedPool) {
@@ -435,11 +440,12 @@ export function importBackup(userId: number, raw: unknown): Record<string, numbe
       if (serial && usedSerials.has(serial)) serial = '';
       if (serial) usedSerials.add(serial);
       run(
-        `INSERT INTO drives(user_id, bay_id, pool_id, vdev_id, label, make, model, serial, capacity_gb, media, interface,
-         form_factor, status, filesystem, role, notes) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO drives(user_id, bay_id, area_id, pool_id, vdev_id, label, make, model, serial, capacity_gb, media, interface,
+         form_factor, status, filesystem, role, notes) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           userId,
           bayId,
+          mappedArea,
           mappedPool,
           mappedVdev,
           str(row.label, '', 120),

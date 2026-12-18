@@ -325,6 +325,16 @@ const MIGRATIONS: Migration[] = [
         db.exec('ALTER TABLE devices DROP COLUMN location');
       }
     }
+  },
+  {
+    version: 6,
+    name: 'loose drives stored in areas',
+    up(db) {
+      if (!columnExists(db, 'drives', 'area_id')) {
+        db.exec('ALTER TABLE drives ADD COLUMN area_id INTEGER REFERENCES areas(id) ON DELETE SET NULL');
+      }
+      db.exec('CREATE INDEX IF NOT EXISTS idx_drives_area ON drives(area_id)');
+    }
   }
 ];
 
